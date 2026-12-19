@@ -1,0 +1,13 @@
+function fibonacci(n)
+    let a be 0
+    let b be 1
+    while n > 0 do
+        let next be a + b
+        set a to b
+        set b to next
+        set n to n - 1
+    end
+    return a
+end
+
+print fibonacci(40)

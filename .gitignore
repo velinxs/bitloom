@@ -1,0 +1,7 @@
+__pycache__/
+*.so
+*.pyc
+scratch/wide-gates/stage_*.rs
+scratch/bitslice-comparison/bitsliced.rs
+scratch/rust-comparison/specialized.c
+scratch/neural-gates/tmp*/

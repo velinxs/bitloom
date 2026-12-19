@@ -1,0 +1,75 @@
+<style>
+#phase-shortcut { display:grid; gap:1rem; padding: .25rem 0; color:var(--foreground); }
+#phase-shortcut .ph-section { display:grid; gap:.55rem; }
+#phase-shortcut .ph-flow { display:flex; gap:.45rem; flex-wrap:wrap; align-items:center; }
+#phase-shortcut .ph-node { padding:.4rem .65rem; border-radius:.5rem; background:color-mix(in srgb,var(--viz-series-1) 15%,var(--background)); }
+#phase-shortcut .ph-terms { display:grid; grid-template-columns:1fr 1fr; gap:.55rem; }
+#phase-shortcut .ph-term { display:flex; justify-content:space-between; gap:.35rem; padding:.55rem; background:color-mix(in srgb,var(--viz-series-1) 14%,var(--background)); border-radius:.5rem; }
+#phase-shortcut .ph-negative { background:color-mix(in srgb,var(--viz-series-2) 17%,var(--background)); }
+#phase-shortcut .ph-bar { height:.55rem; background:var(--muted); border-radius:1rem; overflow:hidden; }
+#phase-shortcut .ph-fill { height:100%; background:var(--viz-series-1); }
+#phase-shortcut .ph-fill-rust { background:var(--viz-series-2); }
+#phase-shortcut .ph-label { display:flex; justify-content:space-between; gap:.5rem; }
+</style>
+<div id="phase-shortcut">
+  <section class="ph-section" aria-labelledby="ph-demo">
+    <h2 id="ph-demo">How two paths combine</h2>
+    <div class="viz-row" role="group" aria-label="Phase of the second path">
+      <button class="btn" type="button" data-flip="true" aria-pressed="true">Flip the second path</button>
+      <button class="btn" type="button" data-flip="false" aria-pressed="false">Keep both positive</button>
+    </div>
+    <div class="ph-terms">
+      <div class="ph-term"><span>Path 0</span><strong>+½</strong></div>
+      <div class="ph-term ph-negative" data-second><span>Path 1</span><strong>−½</strong></div>
+    </div>
+    <strong aria-live="polite" data-result>+½ − ½ = 0 · paths cancel</strong>
+  </section>
+  <hr>
+  <section class="ph-section" aria-labelledby="ph-pipeline">
+    <h2 id="ph-pipeline">From phase rules to machine code</h2>
+    <div class="ph-flow">
+      <span class="ph-node">Phase rules</span><span aria-hidden="true">→</span>
+      <span class="ph-node">Combine groups algebraically</span><span aria-hidden="true">→</span>
+      <span class="ph-node">Generate C or Rust</span><span aria-hidden="true">→</span>
+      <span class="ph-node">CPU instructions</span>
+    </div>
+    <p class="text-small">42-bit example · 4.4 trillion paths represented by rules</p>
+  </section>
+  <hr>
+  <section class="ph-section" aria-labelledby="ph-measure">
+    <h2 id="ph-measure">Same shortcut, 100,000 queries</h2>
+    <div class="ph-label"><span>Specialized C</span><strong>2.45 ms</strong></div>
+    <div class="ph-bar" aria-hidden="true"><div class="ph-fill" style="width:100%"></div></div>
+    <div class="ph-label"><span>Specialized Rust</span><strong>1.10 ms</strong></div>
+    <div class="ph-bar" aria-hidden="true"><div class="ph-fill ph-fill-rust" style="width:44.9%"></div></div>
+    <p class="text-small">Median native run times · identical answers · compilation excluded</p>
+  </section>
+</div>
+<script>
+(() => {
+  const root = document.getElementById("phase-shortcut");
+  const buttons = root.querySelectorAll("[data-flip]");
+  const path = root.querySelector("[data-second]");
+  const result = root.querySelector("[data-result]");
+  function render(flip) {
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String((button.dataset.flip === "true") === flip));
+    }
+    path.classList.toggle("ph-negative", flip);
+    path.querySelector("strong").textContent = flip ? "−½" : "+½";
+    result.textContent = flip ? "+½ − ½ = 0 · paths cancel" : "+½ + ½ = 1 · paths reinforce";
+  }
+  if (window.openai?.widgetState?.modelContent?.flip === false) render(false);
+  window.addEventListener("openai:set_globals", event => {
+    const flip = event.detail?.globals?.widgetState?.modelContent?.flip;
+    if (typeof flip === "boolean") render(flip);
+  });
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const flip = button.dataset.flip === "true";
+      render(flip);
+      window.openai?.setWidgetState?.({ modelContent: { flip } })?.catch(() => {});
+    });
+  }
+})();
+</script>

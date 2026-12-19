@@ -1,0 +1,22 @@
+# Count newlines, words separated by ASCII whitespace, and bytes.
+function space(b)
+    return b == 32 or (b >= 9 and b <= 13)
+end
+
+let lines be 0
+let words be 0
+let bytes be 0
+let inside be 0
+for each b in input
+    let text be not space(b)
+    set words to words + (text and not inside)
+    set inside to text
+    set lines to lines + (b == 10)
+    set bytes to bytes + 1
+end
+print "Lines"
+print lines
+print "Words"
+print words
+print "Bytes"
+print bytes

@@ -1,0 +1,34 @@
+<style>
+#phase-architecture {display:grid;gap:1rem;color:var(--foreground)}
+#phase-architecture section {display:grid;gap:.55rem}
+#phase-architecture h2,#phase-architecture p {margin:0}
+#phase-architecture .flow {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;list-style:none;margin:0;padding:0}
+#phase-architecture .node {display:grid;gap:.25rem;align-content:start;padding:.65rem;background:color-mix(in srgb,var(--viz-series-1) 13%,var(--background));border-radius:.5rem;overflow-wrap:anywhere}
+#phase-architecture .runtime .node {background:color-mix(in srgb,var(--viz-series-2) 14%,var(--background))}
+#phase-architecture .handoff {padding:.55rem .65rem;border-inline-start:3px solid var(--viz-series-2)}
+#phase-architecture .note {font-size:.875em}
+@media(max-width:520px){#phase-architecture .flow {grid-template-columns:1fr}}
+</style>
+<div id="phase-architecture">
+  <section aria-labelledby="phase-build">
+    <h2 id="phase-build">Build once</h2>
+    <ol class="flow" aria-label="Build steps in order">
+      <li class="node"><strong>1. Describe it in English</strong><span>“Flip the sign when bits 0 and 1 are both set.”</span></li>
+      <li class="node"><strong>2. Review the .phase program</strong><span>The LLM translates. The interpreter computes the exact reference answer.</span></li>
+      <li class="node"><strong>3. Apply the math shortcut</strong><span>Combine groups of paths algebraically and express the result as a network of bit operations.</span></li>
+      <li class="node"><strong>4. Generate native candidates</strong><span>Compare ordinary Rust, 64-query bitslicing, and 256-query AVX2.</span></li>
+      <li class="node"><strong>5. Check and time them</strong><span>Require the same answers. Measure packing, calculation, and output together.</span></li>
+      <li class="node"><strong>6. Cache the winner</strong><span>Key by program, CPU target, compiler version, and workload profile.</span></li>
+    </ol>
+    <div class="handoff"><strong>↓ App ships with the selected native kernel</strong><br><span class="note">Proposed integration. The interpreter and native C build work today. The Rust and AVX2 backends are benchmark prototypes.</span></div>
+  </section>
+  <section class="runtime" aria-labelledby="phase-run">
+    <h2 id="phase-run">Run on every request</h2>
+    <ol class="flow" aria-label="Request steps in order">
+      <li class="node"><strong>1. Web app receives inputs</strong><span>Normal UI, API, and database code.</span></li>
+      <li class="node"><strong>2. Native kernel calculates</strong><span>For batches, pack once and reuse the data across stages.</span></li>
+      <li class="node"><strong>3. App returns results</strong><span>Expand answers where needed. The saved kernel runs without LLM inference.</span></li>
+    </ol>
+    <p class="note"><strong>Measured kernel</strong> · 0.379 ms for 300,000 exact answers, including packing and output expansion. App and network time were outside the benchmark.</p>
+  </section>
+</div>

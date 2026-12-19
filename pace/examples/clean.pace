@@ -1,0 +1,11 @@
+# Keep printable ASCII and line breaks. Replace other bytes with a space.
+function clean(b)
+    if b == 10 or (b >= 32 and b < 127) then
+        return b
+    end
+    return 32
+end
+
+for each b in input
+    write clean(b)
+end
