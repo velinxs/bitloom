@@ -84,7 +84,7 @@ The pilot generated 48 recipes per seed. The MLP used five features of the parit
 Reproduce on x86-64 Linux with AVX2, Python, NumPy and Rust, from the workspace root. The script imports the prior scratch generators, builds temporary libraries and refreshes the [raw trials](scratch/neural-gates/results.json). This run used a Xeon Platinum 8573C with rustc 1.100.1 and native CPU flags.
 
 ```sh
-python -B scratch/neural-gates/pilot.py scratch/rust-bench.FwVG8I/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc
+python -B scratch/neural-gates/pilot.py rustc
 ```
 
 Another machine can pass its own path to rustc. The [pilot](scratch/neural-gates/pilot.py) exercises the search loop only. The plugin and automatic deployment remain proposed.
