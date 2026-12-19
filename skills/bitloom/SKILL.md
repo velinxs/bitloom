@@ -33,7 +33,7 @@ disk or network, and code that is slow because of its algorithm do not fit. Fix 
 ordinary way, and check the new code against the old one on many inputs.
 Do not bend a function to fit an engine. If part of it fits, split it and do only that part.
 
-`.bitloom/history.jsonl` beside earlier jobs, if any, records what worked for them.
+`~/.cache/bitloom/history.jsonl`, if present, records what worked for earlier jobs.
 
 ## 3. Write the job
 
@@ -123,7 +123,7 @@ python3 -m bitloom build path/to/job.json --sample DATA --out path/to/src/fast.r
 `check` confirms the settings, examples and original agree. If not, find out which is wrong.
 DATA is a file or folder of real typical input, at least 128 KiB and better 16 MiB. Do not
 invent it. A build takes 10 to 90 seconds. Let nothing else run meanwhile. Results are kept
-in `.bitloom` beside the job, or the folder given with `--cache`. Build on the kind of CPU that will run the
+in `~/.cache/bitloom`. Never point `--cache` at a folder that came with a project. Build on the kind of CPU that will run the
 program. Elsewhere the result stays correct but slower.
 
 ## 5. Put it in and measure again

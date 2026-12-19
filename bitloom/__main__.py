@@ -26,6 +26,21 @@ def cpu_levels():
     return ["avx2"] + (["avx512"] if {"avx512f", "avx512bw"} <= words else [])
 
 
+def private_folder():
+    """The folder for saved results and build files: ~/.cache/bitloom, for this user only.
+
+    Results are not kept beside the job, because a downloaded project could then bring its
+    own "already checked" result. Builds do not run in /tmp, because Cargo obeys settings
+    files in the folders above a project, and on a shared computer anyone can write to /tmp.
+    """
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "bitloom"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    details = folder.stat()
+    if details.st_uid != os.getuid() or details.st_mode & 0o022:
+        raise JobError(f"{folder} must belong to you and not be writable by others")
+    return folder
+
+
 def fingerprint(job, args, levels):
     """A short code that changes whenever anything that affects the result changes."""
     model = [line for line in Path("/proc/cpuinfo").read_text().splitlines() if "model name" in line][:1]
@@ -84,15 +99,17 @@ def main():
             command.add_argument("--budget", type=int, default=128, help="how many versions to try")
             command.add_argument("--seed", type=int, default=1)
             command.add_argument("--cache", type=Path,
-                                 help="where results are kept, normally .bitloom beside the job")
+                                 help="where results are kept, normally ~/.cache/bitloom. "
+                                      "Only use a folder whose contents you trust")
     args = parser.parse_args()
-    if args.action == "build" and args.cache is None:
-        args.cache = args.job.parent / ".bitloom"
     try:
+        private = private_folder()
+        if args.action == "build" and args.cache is None:
+            args.cache = private
         levels = cpu_levels()
         job = load(args.job, levels)
         cpu = max(os.sched_getaffinity(0))
-        with TemporaryDirectory(prefix="bitloom-") as temp:
+        with TemporaryDirectory(prefix="build-", dir=private) as temp:
             if args.action == "check":
                 judge.check_job(job, Path(temp), cpu)
                 against = "the original code" if job.original is not None else "the plain version"

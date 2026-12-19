@@ -30,7 +30,14 @@ fn collect(path: &Path, top: bool, deep: bool, files: &mut Vec<PathBuf>, totals:
     } else if kind.is_dir() && (top || deep) {
         match fs::read_dir(path) {
             Ok(entries) => {
-                let mut inside: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                let mut inside = Vec::new();
+                for entry in entries {
+                    match entry {
+                        Ok(entry) => inside.push(entry.path()),
+                        // Counted as an error, so an incomplete scan never looks clean.
+                        Err(problem) => report(path, &problem, totals),
+                    }
+                }
                 inside.sort();
                 for entry in inside { collect(&entry, false, deep, files, totals); }
             }

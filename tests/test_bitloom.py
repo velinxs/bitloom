@@ -231,6 +231,20 @@ class Jobs(Case):
         self.write(SMALL, code=ORIGINAL + "\n")
         self.assertNotIn("reusing", self.command(*words).stderr)
 
+    def test_results_shipped_with_a_project_are_ignored(self):
+        (self.work / "sample").write_bytes(random.Random(1).randbytes(1 << 18))
+        home = self.work / "home"
+        words = ["build", self.write(SMALL), "--sample", self.work / "sample", "--out", self.work / "out.rs",
+                 "--budget", 12]
+        with mock.patch.dict("os.environ", XDG_CACHE_HOME=str(home)):
+            first = self.command(*words)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            # Move the saved result to where a downloaded project could have put one.
+            (home / "bitloom").rename(self.work / ".bitloom")
+            self.assertNotIn("reusing", self.command(*words).stderr)
+            (home / "bitloom").chmod(0o777)
+            self.assertIn("not be writable by others", self.command(*words).stderr)
+
     def test_original_is_kept_when_nothing_beats_it(self):
         job = self.load(SMALL)
         (self.work / "sample").write_bytes(self.sample * 2)
