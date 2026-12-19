@@ -1,11 +1,13 @@
 """Command line: check a job, or build the fastest verified version of it."""
 
 import argparse
+import grp
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -26,6 +28,24 @@ def cpu_levels():
     return ["avx2"] + (["avx512"] if {"avx512f", "avx512bw"} <= words else [])
 
 
+def others_can_write(details):
+    """Whether someone other than this user or root could add files to a folder.
+
+    Many Linux systems give each user a group of their own and let it write. That is
+    accepted only when the group has the user's name and nobody else belongs to it.
+    """
+    if details.st_uid not in (0, os.getuid()) or details.st_mode & 0o002:
+        return True
+    if not details.st_mode & 0o020 or details.st_gid == 0:
+        return False
+    try:
+        me, group = pwd.getpwuid(os.getuid()), grp.getgrgid(details.st_gid)
+    except KeyError:
+        return True
+    return not (details.st_gid == me.pw_gid and group.gr_name == me.pw_name
+                and set(group.gr_mem) <= {me.pw_name})
+
+
 def private_folder():
     """The folder for saved results and build files: ~/.cache/bitloom, for this user only.
 
@@ -33,11 +53,15 @@ def private_folder():
     own "already checked" result. Builds do not run in /tmp, because Cargo obeys settings
     files in the folders above a project, and on a shared computer anyone can write to /tmp.
     """
-    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "bitloom"
+    base = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not base.is_absolute():  # the standard says to ignore a relative path here
+        base = Path.home() / ".cache"
+    folder = base / "bitloom"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    details = folder.stat()
-    if details.st_uid != os.getuid() or details.st_mode & 0o022:
-        raise JobError(f"{folder} must belong to you and not be writable by others")
+    folder = folder.resolve()
+    for place in (folder, *folder.parents):
+        if others_can_write(place.stat()):
+            raise JobError(f"{place} must not be writable by others, since builds run inside {folder}")
     return folder
 
 

@@ -7,6 +7,7 @@ Nothing here depends on how fast the computer is.
 import json
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -16,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from bitloom import judge
-from bitloom.__main__ import cpu_levels
+from bitloom.__main__ import cpu_levels, private_folder
 from bitloom.engines import JobError, bytes as byte_engine, patterns as pattern_engine
 from bitloom.job import load
 
@@ -233,17 +234,28 @@ class Jobs(Case):
 
     def test_results_shipped_with_a_project_are_ignored(self):
         (self.work / "sample").write_bytes(random.Random(1).randbytes(1 << 18))
-        home = self.work / "home"
+        # A folder in /tmp is refused, so the pretend cache goes in this user's real one.
+        private = TemporaryDirectory(dir=private_folder())
+        self.addCleanup(private.cleanup)
+        home = Path(private.name) / "home"
         words = ["build", self.write(SMALL), "--sample", self.work / "sample", "--out", self.work / "out.rs",
                  "--budget", 12]
         with mock.patch.dict("os.environ", XDG_CACHE_HOME=str(home)):
             first = self.command(*words)
             self.assertEqual(first.returncode, 0, first.stderr)
             # Move the saved result to where a downloaded project could have put one.
-            (home / "bitloom").rename(self.work / ".bitloom")
+            shutil.move(home / "bitloom", self.work / ".bitloom")
             self.assertNotIn("reusing", self.command(*words).stderr)
             (home / "bitloom").chmod(0o777)
             self.assertIn("not be writable by others", self.command(*words).stderr)
+
+    def test_cache_below_a_shared_folder_is_refused(self):
+        shared = self.work / "shared"
+        (shared / "mine").mkdir(parents=True, mode=0o700)
+        shared.chmod(0o1777)  # like /tmp: the sticky bit does not stop others adding files
+        with mock.patch.dict("os.environ", XDG_CACHE_HOME=str(shared / "mine")):
+            done = self.command("check", self.write(SMALL))
+        self.assertEqual((done.returncode, "not be writable by others" in done.stderr), (1, True), done.stderr)
 
     def test_original_is_kept_when_nothing_beats_it(self):
         job = self.load(SMALL)
