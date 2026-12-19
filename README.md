@@ -2,7 +2,13 @@
 
 **Bitloom makes slow code faster without changing what it does.**
 
-You give it a slow piece of code. It writes many new versions, throws out any that give a wrong answer, and hands you the fastest one that's left.
+You give it a slow piece of code. It writes many new versions, checks that each one gives the same answers as yours, and hands you the fastest.
+
+[![Animation: how Bitloom works, from logic gates to the finished result](docs/explainer.gif)](docs/explainer.mp4)
+
+*74 seconds, no sound. Click it for the [sharper video](docs/explainer.mp4).*
+
+## The short version
 
 ![Slow code goes in. Bitloom writes many versions. A judge rejects the wrong and slow ones. The fastest correct version comes out.](docs/how-it-works.svg)
 
@@ -21,6 +27,28 @@ The output was identical on every file we compared.
 
 To be fair, most of that came from replacing badly written code. Compared with good, ordinary code, the parts Bitloom wrote were **2.7 and 6.7 times faster**. The agent fixed two of the four slow parts without Bitloom, because an ordinary fix was better.
 
+Compared with **Python**, on the same 17 MB log and one CPU core:
+
+| Job | Simple Python loop | Python's fast built-ins | Bitloom |
+|---|---:|---:|---:|
+| Count and clean up text | 2,347 ms | 552 ms | **8 ms** |
+| Find 150 phrases | not tried | 1,097 ms | **11 ms** |
+
+Much of that gap is Rust being faster than Python. Any good Rust code would close a lot of it.
+
+## Wait, what are logic gates doing here?
+
+Say you want to find the word "virus" in a big file.
+
+1. **The simple way** looks at one letter, then the next, then the next.
+2. **The fast way** grabs 64 letters and asks all of them at the same moment: "Are you a *v*?" Every letter answers 1 for yes or 0 for no.
+3. It asks again: "Is the letter after you an *i*?" and "Is the one after that an *r*?"
+4. An **AND gate** combines the answers. It says yes only where *every* answer was yes. Almost every spot drops out at once, and only the few left get a full check.
+
+**Low-level code** means spelling out those steps for the chip, one instruction at a time. It is fast, but fiddly and easy to get wrong.
+
+**Why time everything?** Chips are hard to predict. In one of our tests, a version with about half the steps was only 9% faster. So Bitloom doesn't guess. It runs each version many times on real data and goes by the stopwatch.
+
 ## What can it speed up?
 
 Today, code written in **Rust** that reads through text or raw data:
@@ -35,7 +63,7 @@ It won't help code that is slow because it waits for a website, a disk or a data
 
 - **The AI** (Claude Code or a similar assistant) reads your code, works out what kind of problem it is, and picks an *engine*.
 - **The engine** writes the versions. There is one for [finding patterns](bitloom/engines/patterns.py) and one for [counting and cleaning](bitloom/engines/bytes.py). The AI can also [write a new one](bitloom/engines/__init__.py).
-- **The judge** compares every version with your original on more than a thousand tricky inputs, then times them. The engine never grades its own work.
+- **The judge** compares every version with your original on more than a thousand tricky inputs, then times them. The engine never grades its own work. If any version gives a wrong answer, the build stops, because that means the engine has a bug.
 
 The AI is only used while building. Your finished program is plain Rust with no AI inside.
 
