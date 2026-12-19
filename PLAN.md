@@ -1,5 +1,15 @@
 # Neural gate optimizer implementation plan
 
+## Status, 19 December 2026
+
+This section replaces the plan below where they differ. The rest is kept as a record.
+
+- **The network is out.** More training designs did not help (learning curve), and in nine equal-budget contests the network did not beat simple mutation: 22.2% against 22.4% faster gates. See `scratch/shared-xors/results.json`.
+- **Gates were a small part of that job.** Packing and expanding took over 80% of the time, so a 21% gain on gates gave about 3% overall. Measure the whole job first.
+- **The workflow is built**, and replaces product tasks 1 to 3 below. An LLM following `skills/bitloom/SKILL.md` chooses an engine, `bitloom/engines/` holds the engines, and `bitloom/judge.py` checks and times every version the same way.
+- **Goal:** point it at a repository and get back a branch with its slow functions replaced.
+- **Open:** finding the slow functions automatically, engines for logic, numbers and memory layout, proofs of correctness (Rattle is a candidate), and CPUs other than x86-64.
+
 > **For agentic workers:** Use Superpowers executing-plans or subagent-driven-development for the product tasks after design review. The separate research experiment can run first.
 
 **Goal** — Turn a plain-language request or existing function into tested native code, using neural guidance only when it improves measured performance.

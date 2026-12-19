@@ -1,0 +1,11 @@
+[package]
+name = "miniclam"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Only needed when Bitloom selects the library version. Its report and the top of
+# src/signatures.rs say so.
+# aho-corasick = "1"
+
+[workspace]

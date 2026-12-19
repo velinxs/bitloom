@@ -1,0 +1,19 @@
+{
+  "name": "miniclam_demo",
+  "request": "A simple clamscan: look through files and report which ones contain a known signature.",
+  "assumptions": [
+    "Signatures may appear anywhere in a file of any type",
+    "Every match is reported, including overlapping ones",
+    "Archives are not unpacked"
+  ],
+  "engine": "patterns",
+  "settings": {
+    "signatures": "demo.ndb"
+  },
+  "examples": [
+    {"text": "xxBITLOOM-TEST-SIGNATURE-1", "matches": [["Demo.TestMarker-1", 2]]},
+    {"text": "BITLOOM-V42-PAYLOAD BITLOOM-TEST-SIGNATURE-2", "matches": [["Demo.AnyVersion", 0], ["Demo.TestMarker-2", 20]]},
+    {"hex": "00deadbeefcafebabe0badf00d", "matches": [["Demo.Binary", 1]]},
+    {"text": "BITLOOM-TEST-SIGNATURE-3 is not a known signature", "matches": []}
+  ]
+}
