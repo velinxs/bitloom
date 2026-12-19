@@ -81,3 +81,7 @@ Bitloom began by asking whether a small neural network could choose faster logic
 python -B -c 'from neural_interference import verify; verify()'
 python -B scratch/neural-gates/check_curve.py
 ```
+
+## License
+
+[Apache License 2.0](LICENSE)
