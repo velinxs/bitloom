@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">How Bitloom works</title>
+  <desc id="d">Slow code goes in. Bitloom writes many new versions. A judge rejects versions with wrong answers or no speed gain, and the fastest correct one comes out. The best versions are changed and tried again.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+  </defs>
+  <rect x="1" y="1" width="998" height="438" rx="16" fill="#f8fafc" stroke="#cbd5e1"/>
+
+  <g text-anchor="middle" font-size="20" font-weight="700" fill="#0f172a">
+    <text x="115" y="56">1. Slow code</text>
+    <text x="375" y="56">2. Many new versions</text>
+    <text x="655" y="56">3. The judge</text>
+    <text x="892" y="56">4. Fast code</text>
+  </g>
+
+  <rect x="40" y="120" width="150" height="150" rx="12" fill="#fff" stroke="#94a3b8" stroke-width="2"/>
+  <g stroke="#94a3b8" stroke-width="7" stroke-linecap="round"><path d="M62 150h70M78 174h84M78 198h58M62 222h92M62 246h44"/></g>
+
+  <g fill="#fff" stroke="#94a3b8" stroke-width="2">
+    <rect x="285" y="105" width="180" height="40" rx="8"/><rect x="285" y="155" width="180" height="40" rx="8"/>
+    <rect x="285" y="205" width="180" height="40" rx="8"/><rect x="285" y="255" width="180" height="40" rx="8"/>
+  </g>
+  <g text-anchor="middle" font-size="17" fill="#334155">
+    <text x="375" y="131">version A</text><text x="375" y="181">version B</text>
+    <text x="375" y="231">version C</text><text x="375" y="281">and 100 more</text>
+  </g>
+
+  <g stroke-width="2">
+    <rect x="550" y="105" width="210" height="40" rx="8" fill="#fee2e2" stroke="#b91c1c"/>
+    <rect x="550" y="155" width="210" height="40" rx="8" fill="#fee2e2" stroke="#b91c1c"/>
+    <rect x="550" y="205" width="210" height="40" rx="8" fill="#dcfce7" stroke="#15803d"/>
+  </g>
+  <g font-size="17">
+    <text x="566" y="131" fill="#7f1d1d">✗ A: wrong answer</text>
+    <text x="566" y="181" fill="#7f1d1d">✗ B: not faster</text>
+    <text x="566" y="231" fill="#14532d" font-weight="700">✓ C: same and faster</text>
+  </g>
+  <text x="655" y="281" text-anchor="middle" font-size="15" fill="#475569">Nothing better? Keep your code.</text>
+
+  <rect x="817" y="150" width="150" height="150" rx="12" fill="#dcfce7" stroke="#15803d" stroke-width="3"/>
+  <path d="M902 172l-38 58h26l-10 48 40-62h-27z" fill="#15803d"/>
+
+  <g stroke="#475569" stroke-width="3" fill="none" marker-end="url(#a)">
+    <path d="M200 195H275"/><path d="M475 125H541"/><path d="M475 175H541"/><path d="M475 225H541"/><path d="M768 225H808"/>
+    <path d="M655 300V345Q655 360 640 360H390Q375 360 375 345V304" stroke-dasharray="7 6"/>
+  </g>
+  <text x="515" y="387" text-anchor="middle" font-size="17" fill="#334155">change the best ones a little and try again</text>
+  <text x="115" y="300" text-anchor="middle" font-size="15" fill="#475569">your function</text>
+  <text x="892" y="328" text-anchor="middle" font-size="15" fill="#475569">ready to use in your app</text>
+</svg>
