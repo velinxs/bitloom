@@ -58,7 +58,7 @@ class OptimizeTest(unittest.TestCase):
 
     def run_with(self, change):
         """Run one round, with `change(folder)` standing in for the agent. Returns what was printed."""
-        def agent(name, model, prompt, copy, run, home):
+        def agent(name, model, prompt, copy, run, home, api_url):
             change(copy)
             return "Changed the sum."
         with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
@@ -124,7 +124,7 @@ class OptimizeTest(unittest.TestCase):
 
     def test_profile_finds_the_slow_function(self):
         top, project = optimize.prepare(self.project, "adder", None)
-        slowest = optimize.find_slow(project, top, self.work / "profiled")[0]
+        slowest = optimize.find_slow(project, top, self.work / "profiled").functions[0]
         # The compiler does not always record the part before the last "::".
         self.assertEqual((slowest["name"].split("::")[-1], slowest["file"]), ("total", "src/main.rs"))
         self.assertGreater(slowest["own"], 0.9)
@@ -156,6 +156,22 @@ class OptimizeTest(unittest.TestCase):
         places = {name: profile.Counter({("a.rs", 1): 1}) for name in total}
         profile.join_names(own, total, places)
         self.assertEqual((own, total), ({"app::load": 5, "other": 1}, {"app::load": 7, "other": 1}))
+
+    def test_table_indents_called_functions(self):
+        tree = profile.Called(100, calls={"main": profile.Called(100, "a.c:9", {
+            "small": profile.Called(20, "a.c:1"), "big": profile.Called(79, "a.c:5", {"lib::go": profile.Called(50)}),
+            "tiny": profile.Called(0)})})
+        self.assertEqual(profile.table(profile.Profile([], tree, 2.0)).splitlines(), [
+            " seconds  share  function",
+            "   2.000 100.0%  main  (a.c:9)",
+            "   1.580  79.0%    big  (a.c:5)",
+            "   1.000  50.0%      lib::go",
+            "   0.400  20.0%    small  (a.c:1)"])
+
+    def test_long_rows_of_library_functions_are_cut_short(self):
+        path = [("start", False), ("main", True), ("lib1", False), ("lib2", False), ("lib3", False), ("ours", True), ("lib4", False)]
+        self.assertEqual(profile.shown(path), ["main", "lib1", "lib3", "ours", "lib4"])
+        self.assertEqual(profile.shown([("a", True), ("b", True), ("a", True), ("c", True)]), ["a", "c"])
 
     def test_names_are_tidied(self):
         for given in ("a::b(int, char const*)", "a::b(std::function<int (int)>) const", "a::b::{{closure}}::h0123456789abcdef", "a[0123456789abcdef]::b::{closure#0}", "a::b"):
@@ -209,7 +225,7 @@ class NativeTest(unittest.TestCase):
 
     def run_with(self, text):
         """Run one round in which the stand-in agent writes this text and leaves a build behind."""
-        def agent(name, model, prompt, copy, run, home):
+        def agent(name, model, prompt, copy, run, home, api_url):
             (copy / "adder.cpp").write_text(text)
             subprocess.run(["make", "-s"], cwd=copy, check=True, capture_output=True)
             return "Changed the sum."
@@ -232,9 +248,31 @@ class NativeTest(unittest.TestCase):
             shutil.rmtree(self.work)
             self.work.mkdir()
 
+    def test_profile_names_rust_parts(self):
+        (self.project / "part").mkdir()
+        (self.project / "part/Cargo.toml").write_text('[package]\nname = "part"\nversion = "0.0.0"\nedition = "2021"\n'
+                                                      '[lib]\ncrate-type = ["staticlib"]\n')
+        (self.project / "part/lib.rs").write_text("")
+        (self.project / "part/src").mkdir()
+        (self.project / "part/src/lib.rs").write_text("""#[no_mangle]
+pub extern "C" fn rust_total(rounds: u64) -> u64 {
+    (0..rounds).fold(0, |sum, i| std::hint::black_box(sum ^ i))
+}
+""")
+        (self.project / "mix.c").write_text("""#include <stdio.h>
+unsigned long rust_total(unsigned long);
+int main(void) { printf("%lu\\n", rust_total(300000000)); }
+""")
+        build = ("cargo build --release --manifest-path part/Cargo.toml && "
+                 "cc -O2 -o mix mix.c part/target/release/libpart.a -lpthread -ldl -lm")
+        top, project = optimize.prepare(self.project, "./mix", None, build)
+        found = optimize.find_slow(project, top, self.work / "profiled")
+        self.assertEqual((found.functions[0]["name"], found.functions[0]["file"]), ("rust_total", "part/src/lib.rs"))
+        self.assertRegex(profile.table(found), r"main  \(mix.c:\d+\)\n +[\d.]+ +[\d.]+%    rust_total  \(part/src/lib.rs")
+
     def test_profile_finds_the_slow_function(self):
         top, project = optimize.prepare(self.project, "./adder", None)
-        slowest = optimize.find_slow(project, top, self.work / "profiled")[0]
+        slowest = optimize.find_slow(project, top, self.work / "profiled").functions[0]
         self.assertEqual((slowest["name"].split("::")[-1], slowest["file"]), ("total", "adder.cpp"))
         self.assertGreater(slowest["own"], 0.9)
 

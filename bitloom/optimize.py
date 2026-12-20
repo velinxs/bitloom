@@ -18,6 +18,7 @@ import sys
 import time
 
 from . import profile as profiler
+from .agent import OPENAI, work as use_own_agent
 from .engines import BUILT_IN, JobError
 from .projects import choose, git
 from .sandbox import wrapper
@@ -25,6 +26,12 @@ from .sandbox import wrapper
 PACKAGE = Path(__file__).resolve().parents[1]
 LEAST_SHARE = 0.10  # functions using less time than this are not worth the risk of a change
 FASTER = 0.98       # a change must cut the time to this share or less
+# Takes the place of Claude Code's own, much longer instructions, which are sent again at every step.
+SYSTEM_PROMPT = ("You make programs faster without changing what they do. You work alone, through the given tools, in a "
+                 "copy of a project. Measure instead of guessing. Read only the code you need. Change as little as "
+                 "possible, keep the style of the code around it, and comment what is not obvious. Run independent "
+                 "commands at the same time, but nothing else while you time something. Say truthfully what you "
+                 "tested and what you did not.")
 PROMPT = """Make this {language} program faster by following the Bitloom skill below.
 
 You are in a copy of the project, so you may edit it freely. Nobody can answer questions:
@@ -33,12 +40,16 @@ decide for yourself and say what you assumed.
 The program is run as `{command}` from the folder {folder}{stdin}.
 That folder is the user's own. Read the input data there, but change nothing in it.
 
-Where the time goes now (own = in the function and the library code it calls, total = also
-in the project functions it calls):
+Where the time goes now. Each line includes the functions below it that are indented further,
+which it calls. Lines without a file are library functions:
 
 {table}
 
-Work on the function with the largest own share that can be made faster. One function is
+The project's functions with most time of their own, counting the library functions they call:
+
+{slowest}
+
+Work on the function with most time of its own that can be made faster. One function is
 enough: the program is measured again after you finish, and you are asked again if it helped.
 {notes}
 Rules:
@@ -77,7 +88,7 @@ class Run:
 
 
 def find_slow(project, source, place):
-    """Build the program for measuring and return its functions, slowest first."""
+    """Build the program for measuring and return a Profile of where its time goes."""
     project.build(source, place, "profiled")
     run = project.run
     return profiler.profile([str(project.program(place)), *run.words], run.folder, run.stdin,
@@ -136,31 +147,41 @@ def agent_home(folder, work):
     return home
 
 
-def ask_agent(agent, model, prompt, copy, run, home):
-    """Let Claude Code or Codex work in the copy. Returns the last thing it said.
+def ask_agent(agent, model, prompt, copy, run, home, api_url=None):
+    """Let an AI agent work in the copy. Returns the last thing it said.
 
-    Shell commands run in a sandbox that can write only to the copy, `home` and temporary
-    folders: sandbox.py for Claude Code, its own for Codex, which also has no network. This
-    covers what the agent does, not the builds and tests Bitloom runs afterwards.
+    agent is "api" for the one in agent.py, which talks to the service at api_url, or the name
+    of a program: "claude" or "codex". Shell commands run in a sandbox that can write only to
+    the copy, `home` and temporary folders: sandbox.py, or for Codex its own, which also has no
+    network. This covers what the agent does, not the builds and tests Bitloom runs afterwards.
     """
     chosen = ["--model", model] if model else []
-    if agent == "claude":
+    if agent != "codex":
         # What the agent may read: the project, and the files or folders the command names.
         # A folder that holds the user's whole home is left out.
         named = [(run.folder / word).resolve() for word in run.words] + ([run.stdin] if run.stdin else [])
         readable = [run.folder] + [p for p in named if p.exists() and not Path.home().is_relative_to(p)]
-        wrapped = [sys.executable, str(PACKAGE / "bitloom/sandbox.py"), *wrapper(copy, home, readable, PACKAGE)]
-        if subprocess.run([*wrapped[2:], "true"], capture_output=True).returncode:
+        inside = wrapper(copy, home, readable, PACKAGE)
+        if not shutil.which("bwrap") or subprocess.run([*inside, "true"], capture_output=True).returncode:
             raise JobError("the sandbox for the agent could not start. It needs the package bubblewrap")
+    if agent == "api":
+        # OpenAI's own key is only ever sent to OpenAI.
+        key = os.environ.get("BITLOOM_API_KEY") or (os.environ.get("OPENAI_API_KEY") if api_url.rstrip("/") == OPENAI else None)
+        return use_own_agent(api_url, key, model, SYSTEM_PROMPT, prompt, inside)
+    if agent == "claude":
+        wrapped = [sys.executable, str(PACKAGE / "bitloom/sandbox.py"), *inside]
         hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": shlex.join(wrapped)}]}
         allowed = [f"Read(/{p}/**)" if p.is_dir() else f"Read(/{p})" for p in (*readable, PACKAGE)]
-        # Only these tools, and none of the user's connected services. Settings inside the copy are
-        # not loaded: they could start programs outside the sandbox.
+        # Only these tools, and none of the user's connected services. No settings are loaded: those
+        # inside the copy could start programs outside the sandbox, and the user's own add
+        # instructions and plugins that are not about this task. The user's login still works.
+        # The work is not saved as a session, so it does not fill up the user's list of them.
         command = ["claude", "-p", *chosen, "--settings", json.dumps({"hooks": {"PreToolUse": [hook]}}),
-                   "--tools", "Bash,Read,Edit,Write,Glob,Grep", "--strict-mcp-config", "--setting-sources", "user",
+                   "--tools", "Bash,Read,Edit,Write,Glob,Grep", "--strict-mcp-config", "--setting-sources", "",
+                   "--system-prompt", SYSTEM_PROMPT, "--disable-slash-commands", "--no-session-persistence",
                    "--permission-mode", "acceptEdits", "--allowedTools", *allowed]
     else:
-        command = ["codex", "exec", *chosen, "--sandbox", "workspace-write", "--add-dir", str(home), "-"]
+        command = ["codex", "exec", "--ephemeral", *chosen, "--sandbox", "workspace-write", "--add-dir", str(home), "-"]
     # PYTHONSAFEPATH stops a folder named bitloom inside the project from being run instead.
     environment = {**os.environ, "PYTHONPATH": str(PACKAGE), "PYTHONSAFEPATH": "1",
                    "CARGO_HOME": str(home / "cargo"), "XDG_CACHE_HOME": str(home)}
@@ -247,7 +268,7 @@ def show_profile(folder, command, stdin, build, work):
     print(profiler.table(find_slow(project, top, work / "profiled")))
 
 
-def optimize(folder, command, stdin, build, test, agent, model, rounds, work, log):
+def optimize(folder, command, stdin, build, test, agent, model, rounds, work, log, api_url=None):
     """The whole process. Prints a report and leaves accepted changes on a new branch."""
     top, project = prepare(folder, command, stdin, build, test)
     run, copy = project.run, make_copy(top, work)
@@ -281,17 +302,17 @@ def optimize(folder, command, stdin, build, test, agent, model, rounds, work, lo
     skill, notes, accepted = (PACKAGE / "skills/bitloom/SKILL.md").read_text(), "", []
     stopped = f"all {rounds} rounds were used"
     for number in range(1, rounds + 1):
-        functions = find_slow(project, copy, work / "profiled")
-        log(f"Round {number}. Where the time goes:\n{profiler.table(functions)}")
-        if not functions or functions[0]["own"] < LEAST_SHARE:
+        found = find_slow(project, copy, work / "profiled")
+        log(f"Round {number}. Where the time goes:\n{profiler.table(found)}")
+        if found.functions[0]["own"] < LEAST_SHARE:
             stopped = f"no function uses {LEAST_SHARE:.0%} of the time"
             break
         base = git(copy, "rev-parse", "HEAD")
-        log(f"{agent} is working on it. This can take many minutes")
+        log(f"{model or agent} is working on it. This can take many minutes")
         said = ask_agent(agent, model, PROMPT.format(
             language=project.language, rules=project.rules(), command=command, folder=run.folder,
-            table=profiler.table(functions), notes=notes, skill=skill,
-            stdin=f", with {run.stdin} as its input" if run.stdin else ""), copy, run, home)
+            table=profiler.table(found), slowest=profiler.slowest(found), notes=notes, skill=skill,
+            stdin=f", with {run.stdin} as its input" if run.stdin else ""), copy, run, home, api_url)
         log(said)
         if tampered(copy, settings):
             stopped = "the agent changed git's own files, so its work was thrown away"

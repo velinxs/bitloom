@@ -7,18 +7,41 @@ be changed.
 """
 
 from collections import Counter
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 from tempfile import TemporaryDirectory
 
 from .engines import JobError
 
+LONGEST_NAME = 70
 ENOUGH, MOST_RUNS = 2000, 20  # stop after this many notes, or this many runs
 # Makes the compiler record line numbers and keep the chain of callers that sampler.c follows.
 SETTINGS = {"CARGO_PROFILE_RELEASE_DEBUG": "line-tables-only", "CARGO_PROFILE_RELEASE_STRIP": "none"}
-FLAGS = ["--config", 'build.rustflags=["-Cforce-frame-pointers=yes"]']
+FRAMES = "-Cforce-frame-pointers=yes"
+FLAGS = ["--config", f'build.rustflags=["{FRAMES}"]']
+
+# Source files of the languages' own libraries: their small helpers are left out of the table.
+STANDARD = ("/rustc/", "/usr/include/", "/usr/lib/gcc/", "/usr/lib/llvm")
+
+
+@dataclass
+class Called:
+    """One line of the table: a function, reached through the functions above it."""
+    count: int = 0                             # samples taken here or in anything called from here
+    place: str = ""                            # source file and line, for the project's own functions
+    calls: dict = field(default_factory=dict)  # name of each function called from here: its Called
+
+
+@dataclass
+class Profile:
+    """Where a program spends its time."""
+    functions: list  # the project's functions as dicts, most own time first; see profile()
+    tree: Called     # the same samples, arranged by who called whom
+    seconds: float   # processor time of one run
 
 
 def tidy(name):
@@ -58,8 +81,9 @@ def look_up(file, addresses):
 def read_notes(paths, inside):
     """Count samples per project function. `inside(source file)` says what is the project's.
 
-    Returns (samples in total, own, total, places). `own` counts a sample once, for the
+    Returns (samples in total, own, total, places, tree). `own` counts a sample once, for the
     innermost project function. `total` counts it for every project function on the way.
+    `tree` arranges the samples by which function called which, libraries included.
     """
     def locate(address):
         """Which program or library an address is in, and where in that file. None if neither."""
@@ -85,12 +109,15 @@ def read_notes(paths, inside):
                 wanted.setdefault(file, set()).add(address)
             stacks.append(stack)
     known = {file: look_up(file, sorted(addresses)) for file, addresses in wanted.items() if Path(file).is_file()}
-    own, total, places = Counter(), Counter(), {}
+    own, total, places, tree = Counter(), Counter(), {}, Called(len(stacks))
     for stack in stacks:
-        names = []
+        names, path = [], []
         for file, address in stack:
             for name, source, line in known.get(file, {}).get(address, []):
-                if inside(source):
+                ours = inside(source)
+                if not name.startswith(("{", "?")) and not source.startswith(STANDARD):
+                    path.append((name, ours))
+                if ours:
                     names.append(name)
                     spot = places.setdefault(name, Counter())
                     spot[source, line] += 1
@@ -100,8 +127,34 @@ def read_notes(paths, inside):
         if names:
             own[names[0]] += 1
             total.update(set(names))
+        here = tree
+        for name in shown(path[::-1]):
+            here = here.calls.setdefault(name, Called())
+            here.count += 1
     join_names(own, total, places)
-    return len(stacks), own, total, places
+    return len(stacks), own, total, places, tree
+
+
+def shown(path):
+    """Choose which functions of one sample the table shows. path lists (name, whether it is the
+    project's), outermost first.
+
+    All of the project's functions are kept, and no library function above the first. Of a row of library functions calling each other,
+    only the first, which the project called, and the last, where the time was spent, are kept.
+    A function that ends up calling itself is shown once, without what came in between.
+    """
+    # What runs before the project's first function only starts the program.
+    path = path[next((at for at, (_, ours) in enumerate(path) if ours), 0):]
+    kept = []
+    for at, (name, ours) in enumerate(path):
+        first = at == 0 or path[at - 1][1]
+        last = at + 1 == len(path) or path[at + 1][1]
+        if ours or first or last:
+            if name in kept:
+                del kept[kept.index(name) + 1:]
+            else:
+                kept.append(name)
+    return kept
 
 
 def join_names(own, total, places):
@@ -124,9 +177,9 @@ def profile(command, folder, stdin, root):
     """Run a program built with SETTINGS and FLAGS until there are enough samples.
 
     command is a list of words, folder is where to run it, stdin is a file or None, and
-    root is the folder holding the project's source. Returns a list of functions, the one
-    using most time first, as dicts with name, file, line (the busiest one), own and total.
-    The last two are shares of all processor time, from 0 to 1.
+    root is the folder holding the project's source. Returns a Profile. Its functions are dicts
+    with name, file, line (the busiest one), own and total. The last two are shares of all
+    processor time, from 0 to 1. Time in libraries counts as the caller's own.
     """
     root = Path(root).resolve()
 
@@ -145,31 +198,61 @@ def profile(command, folder, stdin, root):
             raise JobError("finding slow functions needs a C compiler and addr2line (the packages gcc "
                            "and binutils) on 64-bit Intel or AMD Linux") from exc
         environment = {**os.environ, "LD_PRELOAD": str(library), "BITLOOM_SAMPLES": str(notes)}
-        for _ in range(MOST_RUNS):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        for runs in range(1, MOST_RUNS + 1):
             with open(stdin or os.devnull, "rb") as given:
                 subprocess.run(command, cwd=folder, env=environment, stdin=given,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             files = list(notes.iterdir())
             if sum(f.read_bytes().count(b"\n") for f in files) >= ENOUGH:
                 break
-        count, own, total, places = read_notes(files, inside)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        seconds = (after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime) / runs
+        count, own, total, places, tree = read_notes(files, inside)
     if count < 100:
         raise JobError(f"only {count} samples were collected. Give a command that keeps the processor busy for "
                        "longer. A program that mostly waits has nothing for Bitloom to speed up")
     if not total:
         raise JobError("none of the time could be matched to the project's own functions. Either it is all spent in "
                        "libraries, or the build removes function names (look for -s or strip in it)")
-    found = []
+    found, spots = [], {}
     for name in total:
         (source, line), _ = places[name].most_common(1)[0]
-        found.append({"name": name, "file": os.path.relpath(root / source, root), "line": line,
+        file = os.path.relpath(root / source, root)
+        spots[name] = f"{file}:{line}"
+        found.append({"name": name, "file": file, "line": line,
                       "own": own[name] / count, "total": min(1, total[name] / count)})
-    return sorted(found, key=lambda f: (-f["own"], -f["total"]))
+
+    def add_places(called):
+        for name, inner in called.calls.items():
+            inner.place = spots.get(name, "")
+            add_places(inner)
+
+    add_places(tree)
+    return Profile(sorted(found, key=lambda f: (-f["own"], -f["total"])), tree, seconds)
 
 
-def table(functions, least=0.01):
-    """The functions as lines of text, leaving out those below `least` of the time."""
-    rows = [f"{'own':>6} {'total':>6}  function"]
-    rows += [f"{f['own']:6.1%} {f['total']:6.1%}  {f['name']}  ({f['file']}:{f['line']})"
-             for f in functions if max(f["own"], f["total"]) >= least]
+def table(result, least=0.01):
+    """A Profile as lines of text: for each function the seconds and the share of the time spent
+    in it and in what it calls. Called functions are indented below their caller, slowest first.
+    Those below `least` of the time are left out."""
+    rows, everything = [f"{'seconds':>8} {'share':>6}  function"], max(1, result.tree.count)
+
+    def add(called, depth):
+        for name, inner in sorted(called.calls.items(), key=lambda item: -item[1].count):
+            share = inner.count / everything
+            if share >= least:
+                place = f"  ({inner.place})" if inner.place else ""
+                # Library names can list every kind of data they work with, far past the screen's edge.
+                shown_name = name if len(name) <= LONGEST_NAME else name[:LONGEST_NAME - 3] + "..."
+                rows.append(f"{share * result.seconds:8.3f} {share:6.1%}  {'  ' * depth}{shown_name}{place}")
+                add(inner, depth + 1)
+
+    add(result.tree, 0)
     return "\n".join(rows)
+
+
+def slowest(result, most=5):
+    """The functions with most time of their own, libraries included, as lines of text."""
+    return "\n".join(f"{f['own'] * result.seconds:8.3f} {f['own']:6.1%}  {f['name']}  ({f['file']}:{f['line']})"
+                     for f in result.functions[:most])

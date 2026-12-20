@@ -103,6 +103,11 @@ class Native:
             for setting in ("CC", "CXX"):  # a full path here would go past the stand-ins
                 if setting in environment:
                     environment[setting] = Path(environment[setting]).name
+        if purpose == "profiled":
+            # C projects can contain Rust parts. Cargo reads these settings, so the Rust functions
+            # can be told apart too.
+            environment.update(profiler.SETTINGS)
+            environment["RUSTFLAGS"] = f"{environment.get('RUSTFLAGS', '')} {profiler.FRAMES}".strip()
         if purpose == "checked":
             environment["ASAN_OPTIONS"] = "detect_leaks=0"
         try:

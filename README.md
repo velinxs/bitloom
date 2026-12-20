@@ -100,9 +100,23 @@ Bitloom then:
 
 On the log tool above, it went from **6.38 seconds to 0.06 seconds** without any help. That took 16 minutes and four changes (`--rounds 4`; the normal limit is 3). Two used Bitloom, one a hash map and one a well-known package. That tool was written to be slow, so expect less from code that is already good.
 
-It uses your [Claude Code](https://claude.com/claude-code) account. It needs git, gcc and binutils, and bubblewrap when the agent is Claude. `--agent codex` uses Codex instead. That has not been tried on a real project yet, and Codex's sandbox has no network. To only see where the time goes, without any AI, use `profile` in place of `optimize`. `profile` needs git, gcc and binutils, and it measures the files as they are now, including uncommitted edits.
+It needs git, gcc, binutils and bubblewrap, and an AI to write the changes. To only see where the time goes, without any AI, use `profile` in place of `optimize`. `profile` needs git, gcc and binutils, and it measures the files as they are now, including uncommitted edits.
 
 Pick a command that uses most of the program, and have good tests.
+
+#### Choose the AI
+
+Any service with OpenAI's chat format works, including models on your own computer. Give its address and a model name. The model has to support tool calls.
+
+```sh
+export BITLOOM_API_KEY=...        # leave out if the service needs none
+python3 -m bitloom optimize path/to/project --run "mytool input.txt" \
+  --api-url http://localhost:11434/v1 --model MODEL
+```
+
+`--agent api --model MODEL` without an address means OpenAI itself, with the key in `OPENAI_API_KEY`.
+
+Without these options, Bitloom uses your [Claude Code](https://claude.com/claude-code) account, and `--model` picks the Claude model. `--agent codex` uses Codex, which has not been tried on a real project yet. Codex's sandbox has no network.
 
 #### C and C++
 

@@ -137,10 +137,23 @@ def main():
                              "Worked out for CMake and Make when left out")
         if action == "optimize":
             command.add_argument("--test", metavar="COMMAND", help="how to test a C or C++ project, after a build")
-            command.add_argument("--agent", choices=("claude", "codex"), default="claude")
-            command.add_argument("--model", help="passed on to the agent")
+            command.add_argument("--agent", choices=("api", "claude", "codex"),
+                                 help="api is Bitloom's own agent, and is used when --api-url is given. "
+                                      "claude and codex are programs you have installed. Normally claude")
+            command.add_argument("--model", help="the name of the AI model to use")
+            command.add_argument("--api-url", metavar="URL", help="use any service with OpenAI's chat format, such as "
+                                 "http://localhost:11434/v1 for Ollama. Needs --model. A key goes in the environment "
+                                 "variable BITLOOM_API_KEY. --agent api without a URL means OpenAI")
             command.add_argument("--rounds", type=int, default=3, help="how many changes to try, at most")
     args = parser.parse_args()
+    if args.action == "optimize":
+        args.agent = args.agent or ("api" if args.api_url else "claude")
+        if args.api_url and args.agent != "api":
+            parser.error("--api-url is for --agent api")
+        if args.agent == "api":
+            args.api_url = args.api_url or optimize.OPENAI
+            if not args.model:
+                parser.error("--agent api needs --model, the name of a model the service offers")
 
     def log(text):
         print(text, file=sys.stderr, flush=True)
@@ -153,7 +166,7 @@ def main():
                     optimize.show_profile(args.project, args.run, args.stdin, args.build, Path(temp))
                 else:
                     optimize.optimize(args.project, args.run, args.stdin, args.build, args.test, args.agent,
-                                      args.model, args.rounds, Path(temp), log)
+                                      args.model, args.rounds, Path(temp), log, args.api_url)
             return
         if args.action == "build" and args.cache is None:
             args.cache = private
