@@ -53,6 +53,22 @@ This section replaces the plan below where they differ. No neural networks or le
   the disassembly). Fixed and tested. The reviewer's failure could not be reproduced here, so
   this is the likely cause, not a proven one.
 
+- Engine-only test against a hand rewrite (20 December, evening). The C++ log tool (written
+  to be slow, for testing) spends 91% of its time finding 150 fixed phrases. Same program,
+  input, model (Claude Sonnet) and one round each; five alternating runs:
+
+  | Version | Time | Speed-up |
+  |---|---:|---:|
+  | Original | 11.03 s | – |
+  | Claude's hand rewrite, old rules (bucket phrases by first byte) | 0.73 s | 15x |
+  | Engine-only rules: Claude chose `patterns`, Bitloom searched 48 versions | 0.40 s | 27.6x |
+
+  All three outputs are identical. In Bitloom's own rerun the search went from 0.0022 GB/s
+  (original) and 0.32 GB/s (best ordinary) to 1.55 GB/s (AVX-512 filter, 16 groups). The
+  attribution test confirmed the engine's choice, not Claude's other edits, made the
+  difference. Claude's edits were connection code: calling the header, sorting the matches
+  into the original order, and a test comparing old and new.
+
 ### Limits
 
 - Both built-in engines now write Rust, C and C++ (December 20, later). Patterns in C: 0.61
