@@ -6,7 +6,6 @@ arrive in the project as a new git branch, which nobody is switched to.
 """
 
 from dataclasses import dataclass
-from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,8 @@ import time
 
 from . import profile as profiler
 from .agent import OPENAI, work as use_own_agent
-from .engines import BUILT_IN, JobError
+from .engines import JobError
+from .registry import discover, load
 from .projects import choose, git
 from .sandbox import wrapper
 
@@ -52,6 +52,16 @@ The project's functions with most time of their own, counting the library functi
 Work on the function with most time of its own that can be made faster. One function is
 enough: the program is measured again after you finish, and you are asked again if it helped.
 {notes}
+Check engines before rewriting anything, as the skill's section 2 describes:
+1. Run `python3 -m bitloom engines` and read the ENGINE.md of any that might fit.
+2. Describe the function in `optimized/NAME/function.json` and run
+   `python3 -m bitloom select optimized/NAME/function.json`.
+3. Take path A (an engine fits: use it, and let several compete), B (make a reusable engine
+   with `python3 -m bitloom new-engine`, which goes in optimized/engines/) or C (rewrite the
+   function directly), and write `optimized/NAME/decision.json`:
+   {{"function": "...", "path": "A", "engines_considered": ["..."], "reason": "..."}}
+   A change without this file is thrown away.
+
 Rules:
 - Run Bitloom as `python3 -m bitloom`, from here. Put each job in `optimized/NAME/` and keep it there.
 - Output must stay identical, byte for byte, for every input and not only for this one.
@@ -133,8 +143,8 @@ def agent_home(folder, work):
     (needs / "src").mkdir(parents=True)
     (needs / "src/lib.rs").write_text("")
     crates = {}
-    for name in BUILT_IN:
-        crates.update(import_module(f"bitloom.engines.{name}").Engine.crates)
+    for entry in discover()[0].values():
+        crates.update(load(entry).crates)
     (needs / "Cargo.toml").write_text('[package]\nname = "needs"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n'
                                       "[dependencies]\n" + "".join(f'{n} = "{v}"\n' for n, v in crates.items()))
     for place in (folder, needs):
@@ -205,6 +215,27 @@ def tampered(copy, settings):
         return True
     return any(".git" in folders + files for place, folders, files in os.walk(copy)
                if Path(place) != copy and ".git" not in Path(place).relative_to(copy).parts)
+
+
+def decision(copy, base):
+    """The agent's record of which path it took, from the decision.json files it added or
+    changed since `base`. Returns (summary text, None) or (None, reason it is missing or wrong)."""
+    changed = [name for name in git(copy, "diff", "--cached", "--name-only", base).splitlines()
+               if Path(name).name == "decision.json" and Path(name).parts[0] == "optimized"]
+    if not changed:
+        return None, "no engine decision was recorded in optimized/NAME/decision.json"
+    lines = []
+    for name in changed:
+        try:
+            record = json.loads((copy / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return None, f"{name} is not valid JSON: {exc}"
+        if not isinstance(record, dict) or record.get("path") not in ("A", "B", "C") or not record.get("reason"):
+            return None, f"{name} needs a path of A, B or C and a reason"
+        considered = ", ".join(map(str, record.get("engines_considered") or [])) or "none"
+        lines.append(f"Path {record['path']} for {record.get('function', '?')} (engines considered: {considered}): "
+                     f"{record['reason']}")
+    return "\n".join(lines), None
 
 
 def judge_change(project, copy, before, after, expected, base, check_memory):
@@ -319,9 +350,20 @@ def optimize(folder, command, stdin, build, test, agent, model, rounds, work, lo
             break
         git(copy, "reset", "--quiet", "--soft", base)  # in case the agent committed anyway
         git(copy, "add", "--all")
-        if not git(copy, "diff", "--cached", "--name-only"):
+        # The agent's notes about its choice do not count as a change to the program.
+        notes_only = {"decision.json", "function.json"}
+        if all(Path(name).parts[0] == "optimized" and Path(name).name in notes_only
+               for name in git(copy, "diff", "--cached", "--name-only").splitlines()):
             stopped = "the agent found nothing worth changing"
+            chosen_path, _ = decision(copy, base)
+            if chosen_path:
+                log(chosen_path)
             break
+        chosen_path, missing = decision(copy, base)
+        if missing:
+            stopped = f"the last change was thrown away because {missing}"
+            break
+        log(chosen_path)
         log("Checking the change: output, tests, then speed")
         reason, times = judge_change(project, copy, before, work / f"version{number}", expected, base, check_memory)
         if reason:
@@ -329,7 +371,8 @@ def optimize(folder, command, stdin, build, test, agent, model, rounds, work, lo
             break
         result = f"{times[0] * 1000:.1f} ms before, {times[1] * 1000:.1f} ms after"
         git(copy, "commit", "--quiet", "--no-verify", "-m",
-            f"Speed up {Path(run.program).name}: {times[0] / times[1]:.1f}x faster\n\n{result}, for: {command}\n\n{said}")
+            f"Speed up {Path(run.program).name}: {times[0] / times[1]:.1f}x faster\n\n{result}, for: {command}\n\n"
+            f"{chosen_path}\n\n{said}")
         git(top, "fetch", "--quiet", "--no-tags", str(copy), f"+HEAD:refs/heads/{branch}")
         accepted.append(result)
         log(f"Kept: {result}")

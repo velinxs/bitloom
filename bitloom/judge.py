@@ -35,25 +35,34 @@ class Machine:
         (self.source / "common.rs").write_text(job.engine.common())
         if job.original is not None:
             (self.source / "original.rs").write_text(job.original)
-        if job.native:
-            self.build_native(job.native)
+        self.native = []  # compiled C and C++ that is linked into every build
+        for i, file in enumerate(job.native):
+            self.native.append(self.compile(file.resolve(), f"native{i}.o", JobError, "-O2"))
+        self.link(self.native)
 
-    def build_native(self, files):
-        """Compile the C or C++ being replaced into one library and have Cargo link it in."""
-        objects = []
-        for i, file in enumerate(files):
-            objects.append(self.directory / f"native{i}.o")
-            compiler = "cc" if file.suffix == ".c" else "c++"
-            done = subprocess.run([compiler, "-O2", "-fPIC", "-c", file.resolve(), "-o", objects[-1]],
-                                  capture_output=True, text=True)
-            if done.returncode:
-                raise JobError(f"{file.name} did not compile:\n{done.stderr[-3000:]}")
-        subprocess.run(["ar", "rcs", self.directory / "libnative.a", *objects], check=True, capture_output=True)
-        words = [f"cargo:rustc-link-search=native={self.directory}", "cargo:rustc-link-lib=static=native"]
-        if any(file.suffix != ".c" for file in files):
-            words.append("cargo:rustc-link-lib=dylib=stdc++")
-        (self.directory / "build.rs").write_text(
-            "fn main() {\n" + "".join(f"    println!({json.dumps(w)});\n" for w in words) + "}\n")
+    def compile(self, file, name, error, level="-O3"):
+        """Compile one C or C++ file into an object file here, and return its path. C++
+        versions get -O3, like the Rust ones, which Cargo's release setting builds at that level."""
+        target = self.directory / name
+        cpp = file.suffix != ".c"
+        command = ["c++" if cpp else "cc", level, "-fPIC", *(["-std=c++17"] if cpp else []), "-c", file, "-o", target]
+        done = subprocess.run(command, capture_output=True, text=True)
+        if done.returncode:
+            raise error(f"{file.name} did not compile:\n{done.stderr[-3000:]}")
+        return target
+
+    def link(self, objects):
+        """Put these object files in one library and have Cargo link it into the program."""
+        build = self.directory / "build.rs"
+        if not objects:
+            build.unlink(missing_ok=True)
+            return
+        library = self.directory / "libnative.a"
+        library.unlink(missing_ok=True)
+        subprocess.run(["ar", "rcs", library, *objects], check=True, capture_output=True)
+        words = [f"cargo:rustc-link-search=native={self.directory}", "cargo:rustc-link-lib=static=native",
+                 "cargo:rustc-link-lib=dylib=stdc++", f"cargo:rerun-if-changed={library}"]
+        build.write_text("fn main() {\n" + "".join(f"    println!({json.dumps(w)});\n" for w in words) + "}\n")
 
     def build(self, recipes):
         """Compile these recipes into one program, without assuming this machine's CPU."""
@@ -61,12 +70,19 @@ class Machine:
         lines = ["#![allow(warnings)]", "mod common;", "use common::*;"]
         if self.job.original is not None:
             lines.append("mod original;")
-        checked, timed = ["common::plain"], []
+        checked, timed, objects = ["common::plain"], [], list(self.native)
         for i, recipe in enumerate(recipes):
             if recipe is ORIGINAL:
                 timed.append("original::original")
                 continue
-            (self.source / f"v{i}.rs").write_text("use super::common::*;\n" + engine.version(recipe))
+            if self.job.language == "cpp":
+                # The C++ is compiled apart and linked in; the Rust beside it only calls it.
+                source, rust = engine.cpp_version(recipe, f"bitloom_v{i}")
+                (self.directory / f"v{i}.cpp").write_text(source)
+                objects.append(self.compile(self.directory / f"v{i}.cpp", f"v{i}.o", RuntimeError))
+            else:
+                rust = engine.version(recipe)
+            (self.source / f"v{i}.rs").write_text("use super::common::*;\n" + rust)
             lines.append(f"mod v{i};")
             checked += [f"v{i}::{entry}" for entry in engine.entries]
             timed.append(f"v{i}::{engine.entries[0]}")
@@ -75,6 +91,7 @@ class Machine:
         lines += [f"static REFERENCE: {kind} = {reference};",
                   f"static CHECKED: &[{kind}] = &[{', '.join(checked)}];",
                   f"static VERSIONS: &[{kind}] = &[{', '.join(timed)}];"]
+        self.link(objects)
         harness = Path(__file__).with_name("harness.rs").read_text()
         (self.source / "main.rs").write_text("\n".join(lines) + "\n" + harness)
         command = ["cargo", "build", "--release", "--quiet"]
@@ -82,7 +99,7 @@ class Machine:
         if done.returncode:  # a needed package may not be downloaded yet
             done = subprocess.run(command, cwd=self.directory, capture_output=True, text=True)
         if done.returncode:
-            raise RuntimeError("the Rust did not compile:\n" + done.stderr[-3000:])
+            raise RuntimeError("the versions did not compile:\n" + done.stderr[-3000:])
 
     def run(self, *words):
         """Run the program on one fixed CPU and return its output lines."""
@@ -201,12 +218,33 @@ def check_job(job, work, cpu):
     machine.check(first, hard_inputs(text, 1) + job.engine.awkward(text, random.Random(1)), work / "tests")
 
 
-def search(job, work, sample, budget, seed, cpu, log):
+def pick(times, ordinary, original, searched):
+    """Choose the winner of the final race. Returns its position in `times`.
+
+    `times` holds the ordinary versions first, then the original code if `original`, then
+    the search's best version if `searched`. What is already there wins ties and close
+    calls: the original, or else the fastest ordinary version. An ordinary version replaces
+    the original only when at least 2% faster. The search's version must be 2% faster
+    than everything before it.
+    """
+    best_ordinary = min(range(ordinary), key=times.__getitem__)
+    chosen = best_ordinary
+    if original and times[best_ordinary] >= MARGIN * times[ordinary]:
+        chosen = ordinary
+    if searched and times[-1] < MARGIN * min(times[:-1]):
+        chosen = len(times) - 1
+    return chosen
+
+
+def search(job, work, sample, budget, seed, cpu, log, remembered=()):
     """Run the whole search. Returns the chosen recipe and a report.
 
     The choice is ORIGINAL when neither the engine's versions nor the ordinary ways of
-    writing the function beat the original code. A searched version must be at least 2%
-    faster than everything else, on data the search never saw.
+    writing the function beat the original code by 2%, on data the search never saw; see
+    pick(). `budget` is how many of the engine's own versions may be built, its starting
+    ones included. The ordinary versions and the original are always measured on top.
+    `remembered` are recipes that won this job before, perhaps on another computer. They
+    are tried first, within the budget, and judged like any other.
     """
     engine, rng = job.engine, random.Random(seed)
     piles = read_sample(sample)
@@ -227,7 +265,7 @@ def search(job, work, sample, budget, seed, cpu, log):
     anchor = ordinary[times.index(min(times))]  # timed again in each batch, to cancel drift
     size, spent = map(int, machine.run("pace", work / "first")[0].split())
     pace = size / spent  # bytes per nanosecond, the same as GB/s
-    scored, seen = [], {repr(r) for r in ordinary}
+    scored, seen, tried = [], {repr(r) for r in ordinary}, 0
 
     def fresh(make, count):
         """Collect up to `count` recipes that have not been tried, giving up after many repeats."""
@@ -241,15 +279,19 @@ def search(job, work, sample, budget, seed, cpu, log):
                 found.append(recipe)
         return found
 
-    starts = iter(engine.starts(piles[0]))
-    pending = [r for r in starts if not (repr(r) in seen or seen.add(repr(r)))]
+    pending = []
+    for recipe in [*remembered, *engine.starts(piles[0])]:
+        if len(pending) < budget and repr(recipe) not in seen:
+            seen.add(repr(recipe))
+            pending.append(recipe)
     while pending:
+        tried += len(pending)
         times = measure([anchor, *pending], 9)
         scored += zip([t / times[0] for t in times[1:]], pending)
         scored.sort(key=lambda pair: pair[0])
-        log(f"{len(seen):4} versions, best takes {scored[0][0]:.3f} of the ordinary time: "
+        log(f"{tried:4} versions, best takes {scored[0][0]:.3f} of the ordinary time: "
             f"{engine.describe(scored[0][1])}")
-        room = min(PER_ROUND, budget - len(seen))
+        room = min(PER_ROUND, budget - tried)
         pending = fresh(lambda: engine.mutate(rng.choice(scored[:KEEP])[1], rng), max(0, room))
 
     finals = list(ordinary)
@@ -264,8 +306,7 @@ def search(job, work, sample, budget, seed, cpu, log):
         finals.append(leaders[again.index(min(again))])
     machine.build(finals)
     times = machine.time(work / "second", 41, seed + 1)
-    best = times.index(min(times[:known]))
-    chosen = finals[-1] if scored and times[-1] < MARGIN * times[best] else finals[best]
+    chosen = finals[pick(times, len(ordinary), ORIGINAL in finals, bool(scored))]
     rate = [len(piles[1]) / t for t in times]
     speeds = {"original" if job.original is not None else "plain":
               rate[len(ordinary)] if ORIGINAL in finals else pace,
@@ -273,7 +314,39 @@ def search(job, work, sample, budget, seed, cpu, log):
     if scored:
         speeds["best found"] = rate[-1]
     return chosen, {
-        "versions_tried": len(seen), "keep_original": chosen is ORIGINAL,
+        "versions_tried": tried, "baselines": known, "keep_original": chosen is ORIGINAL,
         "chosen": "original" if chosen is ORIGINAL else engine.describe(chosen),
         "chosen_by_search": bool(scored) and chosen is finals[-1],
+        "engine": job.engine_name, "language": job.language,
+        "recipe": None if chosen is ORIGINAL else chosen,
         "gigabytes_per_second": {k: round(v, 4) for k, v in speeds.items()}}
+
+
+def contest(entries, work, sample, seed, cpu, log, rounds=3):
+    """Race the winners of several engines' searches. Returns (index of the winner or None, report).
+
+    entries lists (job, chosen recipe) for each engine whose search beat the original. Each
+    engine has its own kind of answer, so they cannot share one program. Instead each
+    program times its winner and the original code together, on the data the searches never
+    saw, and the engines take turns so that both see the same state of the computer. The
+    winner saves the largest share of the original's time. It must still be 2% faster.
+    """
+    piles = read_sample(sample)
+    (work / "held-out").write_bytes(piles[1])
+    machines = []
+    for number, (job, recipe) in enumerate(entries):
+        machine = Machine(job, work / f"race{number}", cpu)
+        machine.build([recipe, ORIGINAL])
+        machines.append(machine)
+    ratios = [[] for _ in entries]
+    for turn in range(rounds):
+        for number, machine in enumerate(machines):
+            chosen, original = machine.time(work / "held-out", 15, seed + 100 + turn)
+            ratios[number].append(original / chosen)
+    speed = [median(r) for r in ratios]
+    best = max(range(len(entries)), key=speed.__getitem__) if entries else None
+    if best is not None and speed[best] <= 1 / MARGIN:
+        best = None
+    report = {job.engine_name: round(s, 3) for (job, _), s in zip(entries, speed)}
+    log("Times faster than the original, per engine: " + ", ".join(f"{k} {v}x" for k, v in report.items()))
+    return best, {"times_faster_than_original": report}

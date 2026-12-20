@@ -1,4 +1,4 @@
-"""Command line: check or build one job, or profile or optimize a whole project."""
+"""Command line: list and choose engines, check or build one job, or profile or optimize a whole project."""
 
 import argparse
 import grp
@@ -8,13 +8,17 @@ import os
 from pathlib import Path
 import platform
 import pwd
+import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from . import judge, optimize
+from . import judge, optimize, registry, selector
 from .engines import JobError
-from .job import load
+from .job import load_all
+
+EXTENSIONS = {"rust": (".rs",), "cpp": (".h", ".hh", ".hpp", ".hxx")}
 
 
 def cpu_levels():
@@ -65,12 +69,16 @@ def private_folder():
     return folder
 
 
-def fingerprint(job, args, levels):
-    """A short code that changes whenever anything that affects the result changes."""
+def fingerprint(jobs, args, levels):
+    """A short code that changes whenever anything that affects the result changes: the jobs
+    and everything they read, the processor, the compilers, Bitloom itself and the sample."""
     model = [line for line in Path("/proc/cpuinfo").read_text().splitlines() if "model name" in line][:1]
-    parts = [job.source, repr((args.budget, args.seed, levels, model)).encode(),
-             subprocess.check_output(["rustc", "--version", "--verbose"])]
-    parts += [p.read_bytes() for p in sorted(Path(__file__).parent.rglob("*")) if p.suffix in (".py", ".rs")]
+    parts = [job.source + job.language.encode() for job in jobs]
+    parts += [repr((args.budget, args.seed, levels, model)).encode(),
+              subprocess.check_output(["rustc", "--version", "--verbose"])]
+    if any(job.language == "cpp" for job in jobs):
+        parts.append(subprocess.check_output(["c++", "--version"]))
+    parts += [p.read_bytes() for p in sorted(Path(__file__).parent.rglob("*")) if p.suffix in (".py", ".rs", ".json")]
     parts += judge.read_sample(args.sample)
     return sha256(b"".join(sha256(p).digest() for p in parts)).hexdigest()[:16]
 
@@ -83,44 +91,135 @@ def place(path, text):
     temporary.replace(path)
 
 
-def build(job, args, work, levels, cpu, log):
-    """Search, or reuse an earlier result for exactly the same job, and write the Rust file."""
-    saved = args.cache / fingerprint(job, args, levels)
+def recipe_key(job):
+    """Names a job's behaviour and engine, but not the computer: recipes that won under this
+    key may be tried again elsewhere, and are then judged again."""
+    version = job.engine.manifest.get("version", "")
+    return sha256(job.source + f"{job.engine_name} {version} {job.language}".encode()).hexdigest()[:16]
+
+
+def remembered(cache, job):
+    """Recipes that won this job before, newest first, from the cache's recipes.jsonl."""
+    found, key = [], recipe_key(job)
+    try:
+        lines = (cache / "recipes.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("key") == key and isinstance(entry.get("recipe"), dict) and entry["recipe"] not in found:
+            found.append(entry["recipe"])
+    return found[:4]
+
+
+def build(jobs, args, work, levels, cpu, log):
+    """Search with each engine, let several race, or reuse an earlier result for exactly the
+    same jobs on this computer. Then write the file in the job's language."""
+    language = jobs[0].language
+    if args.out.suffix not in EXTENSIONS[language]:
+        raise JobError(f"for {language}, --out must end in one of {', '.join(EXTENSIONS[language])}")
+    saved = args.cache / fingerprint(jobs, args, levels)
     if (saved / "report.json").exists():
         log("Nothing changed since an earlier build, reusing its result")
     else:
-        recipe, report = judge.search(job, work, args.sample, args.budget, args.seed, cpu, log)
-        if not report["keep_original"]:
+        results = []
+        for job in jobs:
+            log(f"Searching with the engine {job.engine_name}")
+            (work / job.engine_name).mkdir()
+            results.append(judge.search(job, work / job.engine_name, args.sample, args.budget, args.seed, cpu, log,
+                                        remembered(args.cache, job)))
+        winner = None if results[0][1]["keep_original"] else 0
+        report = results[0][1]
+        if len(jobs) > 1:
+            racing = [i for i, (_, r) in enumerate(results) if not r["keep_original"]]
+            pick, race = judge.contest([(jobs[i], results[i][0]) for i in racing], work, args.sample, args.seed, cpu, log)
+            winner = None if pick is None else racing[pick]
+            report = {"keep_original": winner is None, "engine": None if winner is None else jobs[winner].engine_name,
+                      "engines": {job.engine_name: r for job, (_, r) in zip(jobs, results)}, **race}
+        if winner is not None:
+            job, recipe = jobs[winner], results[winner][0]
             notes = [f"Generated by Bitloom for the job {job.name}. Do not edit by hand.",
-                     f"Selected: {report['chosen']}."]
-            text = job.engine.module(recipe, notes)
+                     f"Engine {job.engine_name}, selected: {results[winner][1]['chosen']}."]
+            text = job.engine.emit(recipe, language, notes, *(("bitloom_" + job.name.replace("-", "_").replace(".", "_"),)
+                                                              if language == "cpp" else ()))
             needs = [f'{n} = "{v}"' for n, v in job.engine.crates.items() if n.replace("-", "_") in text]
-            if needs:
+            if needs and language == "rust":
                 text = f"// Needs these packages in Cargo.toml: {', '.join(needs)}\n" + text
-            place(saved / "module.rs", text)
+            place(saved / "module", text)
         place(saved / "report.json", json.dumps(report, indent=2) + "\n")
-        # One line per finished search, so later jobs can see what worked before.
         with (args.cache / "history.jsonl").open("a", encoding="utf-8") as history:
-            history.write(json.dumps({"job": job.name, "engine": type(job.engine).__module__, **report}) + "\n")
+            # One line per finished search, so later jobs can see what worked before.
+            for job, (recipe, result) in zip(jobs, results):
+                history.write(json.dumps({"job": job.name, **result}) + "\n")
+        with (args.cache / "recipes.jsonl").open("a", encoding="utf-8") as kept:
+            # Recipes that won, apart from this computer's timings, for other computers to try first.
+            for job, (recipe, result) in zip(jobs, results):
+                if result["chosen_by_search"]:
+                    kept.write(json.dumps({"key": recipe_key(job), "engine": job.engine_name, "recipe": recipe}) + "\n")
     report = json.loads((saved / "report.json").read_text())
     if report["keep_original"]:
         log(f"Nothing beat the original code. Keep it. {args.out} was not written")
     else:
-        place(args.out, (saved / "module.rs").read_text(encoding="utf-8"))
+        place(args.out, (saved / "module").read_text(encoding="utf-8"))
     print(json.dumps(report, indent=2))
+
+
+def new_engine(name, into):
+    """Copy the engine template to into/name and give the copy its name. Returns its folder."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,40}", name):
+        raise JobError("an engine's name is lowercase letters, digits and _, starting with a letter")
+    target = into / name
+    if target.exists():
+        raise JobError(f"{target} already exists")
+    shutil.copytree(registry.BUILT_IN / "_template", target, ignore=shutil.ignore_patterns("__pycache__"))
+    for file, old, new in (("manifest.json", '"_template"', f'"{name}"'), ("ENGINE.md", "# Engine: _template", f"# Engine: {name}"),
+                           ("examples/job.json", '"_template"', f'"{name}"')):
+        path = target / file
+        path.write_text(path.read_text().replace(old, new))
+    return target
+
+
+def list_engines(folders):
+    """Print each engine found: name, version, where it is, languages and what it does."""
+    found, problems = registry.discover(folders)
+    for name, entry in sorted(found.items()):
+        m = entry.manifest
+        print(f"{name} {m['version']} ({'built in' if entry.built_in else entry.folder})\n"
+              f"  {m['description']}\n  languages: {', '.join(m['languages'])}; operations: {', '.join(m['operations'])}; "
+              f"input: {', '.join(m['input_types'])}; output: {', '.join(m['output_types'])}\n"
+              f"  requires: {json.dumps(m['requires'])}; guide: {entry.folder / 'ENGINE.md'}")
+    for problem in problems:
+        print(f"skipped: {problem}")
 
 
 def main():
     parser = argparse.ArgumentParser(prog="bitloom", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    for action, about in (("engines", "list the engines that are available"),
+                          ("select", "say which engines fit a function description"),
+                          ("new-engine", "start a new engine from the template")):
+        command = commands.add_parser(action, help=about)
+        if action == "select":
+            command.add_argument("description", type=Path, help="the function description, a JSON file")
+        if action == "new-engine":
+            command.add_argument("name")
+            command.add_argument("--into", type=Path, default=registry.LOCAL, help="normally optimized/engines")
+        else:
+            command.add_argument("--engines", type=Path, action="append", default=[],
+                                 help="another folder of engines; optimized/engines is used when it exists")
     for action in ("check", "build"):
         command = commands.add_parser(action)
         command.add_argument("job", type=Path)
         if action == "build":
             command.add_argument("--sample", type=Path, required=True,
                                  help="a file or folder of typical input")
-            command.add_argument("--out", type=Path, required=True, help="the Rust file to write")
-            command.add_argument("--budget", type=int, default=128, help="how many versions to try")
+            command.add_argument("--out", type=Path, required=True,
+                                 help="the file to write: .rs for Rust, .h or .hpp for C++")
+            command.add_argument("--budget", type=int, default=128,
+                                 help="how many of each engine's versions to try, beyond the ordinary ones")
             command.add_argument("--seed", type=int, default=1)
             command.add_argument("--cache", type=Path,
                                  help="where results are kept: ~/.cache/bitloom, or "
@@ -159,6 +258,17 @@ def main():
         print(text, file=sys.stderr, flush=True)
 
     try:
+        if args.action in ("engines", "select"):
+            folders = [*args.engines, *registry.default_folders()]
+            if args.action == "engines":
+                list_engines(folders)
+            else:
+                print(json.dumps(selector.select(selector.read_description(args.description), folders), indent=2))
+            return
+        if args.action == "new-engine":
+            print(f"Made {new_engine(args.name, args.into)}. Read its ENGINE.md, then change engine.py, generators/, "
+                  "manifest.json and examples/")
+            return
         private = private_folder()
         if args.action in ("profile", "optimize"):
             with TemporaryDirectory(prefix="project-", dir=private) as temp:
@@ -171,15 +281,18 @@ def main():
         if args.action == "build" and args.cache is None:
             args.cache = private
         levels = cpu_levels()
-        job = load(args.job, levels)
+        jobs = load_all(args.job, levels)
         cpu = max(os.sched_getaffinity(0))
         with TemporaryDirectory(prefix="build-", dir=private) as temp:
             if args.action == "check":
-                judge.check_job(job, Path(temp), cpu)
-                against = "the original code" if job.original is not None else "the plain version"
-                print(f"The settings, {len(job.examples)} examples and {against} agree")
+                for job in jobs:
+                    (Path(temp) / job.engine_name).mkdir()
+                    judge.check_job(job, Path(temp) / job.engine_name, cpu)
+                    against = "the original code" if job.original is not None else "the plain version"
+                    print(f"{job.engine_name}: the settings, {len(job.examples)} examples and {against} agree, "
+                          f"in {job.language}")
             else:
-                build(job, args, Path(temp), levels, cpu, log)
+                build(jobs, args, Path(temp), levels, cpu, log)
     except (JobError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"bitloom: {exc}\n")
 

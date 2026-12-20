@@ -1,0 +1,40 @@
+{
+  "name": "swar_count",
+  "version": "0.1.0",
+  "description": "Counts the bytes of a buffer that belong to a small set, eight bytes at a time inside ordinary 64-bit numbers. Made from the template as an example of a project-local engine.",
+  "languages": [
+    "rust",
+    "cpp"
+  ],
+  "operations": [
+    "byte_count"
+  ],
+  "input_types": [
+    "byte_buffer"
+  ],
+  "output_types": [
+    "count"
+  ],
+  "requires": {
+    "pure": true,
+    "deterministic": true,
+    "floating_point": false,
+    "depends_on_neighbours": false
+  },
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ],
+  "optional_cpu_features": [],
+  "scalar_fallback": true,
+  "supports_streaming": false,
+  "supports_mutable_input": false,
+  "preserves_order": true,
+  "strategies": [
+    "scalar",
+    "lookup_tables",
+    "loop_unrolling",
+    "swar"
+  ],
+  "min_useful_input_bytes": 64
+}

@@ -6,7 +6,7 @@ Bitloom is a research tool. It has not had a security audit.
 
 - `original.rs`, and any C or C++ files named under `native`, are compiled and run.
 - `--build` and `--test` commands run as you, without a sandbox, and so does everything a C or C++ project's build files start.
-- An engine given as a `.py` file is loaded and run as soon as the job is read, by `check` as well as `build`.
+- An engine given as a `.py` file, or found in a job's `engines/` folder or in `optimized/engines/`, is loaded and run as soon as a job names it, by `check` as well as `build`. Listing engines and `select` only read their `manifest.json`.
 - Cargo may download and build the packages an engine names.
 - A job can point to any file you can read, and error messages may quote parts of it.
 

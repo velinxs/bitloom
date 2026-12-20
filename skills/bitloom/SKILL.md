@@ -1,13 +1,14 @@
 ---
 name: bitloom
-description: Use when a Rust, C or C++ function that works through bytes or text is too slow, or when writing a new one where speed matters, such as scanners, filters, parsers, counters, cleaners and checksums. Picks or builds an optimization engine for the problem, then keeps a faster version only if it matches the original and beats it on real data.
+description: Use when a Rust, C or C++ function is too slow, or when writing a new one where speed matters, especially code that works through bytes or text, such as scanners, filters, parsers, counters, cleaners and checksums. Checks the available optimization engines first, uses or builds one when it fits, otherwise rewrites directly, and keeps a faster version only if it matches the original and beats it on real data.
 ---
 
 # Bitloom
 
-You decide what kind of problem the code is and describe it to an engine. The engine writes
-many versions. A separate judge compares each with the original code, times them, and keeps
-the original if nothing beats it. Never edit the generated file, and never weaken the judge.
+You work out what the code computes. The registry lists the engines that exist, the selector
+says which fit, an engine writes many versions in Rust or C++, and a separate judge compares
+each with the original code, times them, and keeps the original if nothing beats it by 2%.
+Never edit a generated file, never weaken the judge, and never let an engine approve itself.
 
 ## 1. Find out whether it matters
 
@@ -21,21 +22,42 @@ plain Make or CMake. If it is
 Start with the largest share. After each fix, time everything again: once the slowest part
 is fast, parts that were too small to matter may be most of what is left.
 
-## 2. Choose an engine
+## 2. Check the engines first
 
-Read what the function computes, not what it is called.
+Read what the function computes, not what it is called. Then, before rewriting anything:
 
-| The result depends on | Engine |
-|---|---|
-| Where any of a fixed list of byte patterns occur | `patterns` |
-| Each byte alone, or whether a run of some kind of byte starts: counts, word counts, replacements | `bytes` |
-| Something else, and a better algorithm or a well-known package exists | None. Use that |
-| Something else, the function takes bytes, is pure, and is worth real effort | Write an engine |
+1. `python3 -m bitloom engines` lists every engine with its operations, inputs, outputs,
+   languages and requirements. Read the `ENGINE.md` of any that might fit. Engines made for
+   this project live in `optimized/engines/` and are listed too.
+2. Describe the function in `optimized/NAME/function.json`:
+   ```json
+   {"name": "count_lines", "operation": "byte_count", "input_type": "byte_buffer",
+    "output_type": "count", "language": "cpp",
+    "properties": {"pure": true, "deterministic": true, "floating_point": false,
+                   "depends_on_neighbours": false},
+    "needs_streaming": false, "mutates_input": false, "order_matters": true,
+    "share_of_runtime": 0.31, "typical_input_bytes": 65536}
+   ```
+   Use the operation and type words the engines list. Every property an engine requires
+   must be stated; one left out counts as not having it. Take the share from the profile.
+   If the report lists `unknown_words` or `unstated_properties`, fix the description and run
+   it again: a word of your own excludes every engine without saying so.
+3. `python3 -m bitloom select optimized/NAME/function.json` holds every engine against the
+   semantic, data, hardware and correctness rules, which exclude, and ranks the rest by
+   performance potential. It gives a reason for each engine and a suggested path.
+4. Choose a path and write `optimized/NAME/decision.json`:
+   `{"function": "...", "path": "A", "engines_considered": ["bytes", "patterns"], "reason": "..."}`
 
-**"None" is a good answer.** Sorting, hash maps, parsing with nested structure, waiting on
-disk or network, and code that is slow because of its algorithm do not fit. Fix those the
-ordinary way, and check the new code against the old one on many inputs.
-Do not bend a function to fit an engine. If part of it fits, split it and do only that part.
+| Path | When | What to do |
+|---|---|---|
+| A | An engine fits | Write a job for it (section 3). If several fit, list them all so they compete |
+| B | None fits, and this kind of problem will come up again | `python3 -m bitloom new-engine NAME`, then section "A new engine" |
+| C | None fits, or the fix is plainly an algorithm, a data structure or a library | Rewrite directly, and compare old and new on many inputs |
+
+The selector checks fit, not wisdom. Still say no to an engine when the fix is a better
+algorithm, a hash map, less copying, or a well-known package; when the code waits on disk or
+network; or when bending the function to fit would change what it does. If part of a
+function fits, split it and give only that part to the engine.
 
 `~/.cache/bitloom/history.jsonl` records what worked for earlier jobs, if the file is
 there. When `XDG_CACHE_HOME` is an absolute path, the file is `$XDG_CACHE_HOME/bitloom/history.jsonl`.
@@ -52,10 +74,24 @@ Put these beside each other in a folder. All paths are relative to the job file.
   "assumptions": ["anything you decided for them"],
   "engine": "bytes",
   "settings": {},
+  "language": "rust",
   "original": "original.rs",
   "examples": []
 }
 ```
+`language` is `rust` or `cpp`, the language of the file to produce; leave it out for Rust.
+An engine that does not list that language in its manifest cannot be used for it.
+
+Several engines compete when the job lists them instead of `engine`, each with its own
+settings and its own bridge to the same original code:
+```json
+"engines": [
+  {"engine": "bytes", "settings": {...}, "original": "original_bytes.rs"},
+  {"engine": "swar_count", "settings": {...}, "original": "original_swar.rs"}
+]
+```
+Each searches with the same budget. Their winners then race on data no search saw, and the
+original stays unless one is at least 2% faster. `examples/contest.json` is a full example.
 
 `original.rs` holds the existing code, copied unchanged, and a small bridge to the engine's
 `Answer`. Replacing existing code always needs this, because it defines what is correct:
@@ -118,16 +154,14 @@ covers a byte applies. `add` wraps inside one byte. `become` replaces the byte.
 
 Keep the project in its own language. Translating working code adds mistakes, not speed.
 
-First look for an ordinary fix, written in C or C++: a better algorithm, a hash map, less
-copying and allocating, data laid out so that it is read in order, a missing `-O2`, or a
-library the project already uses. Most slow functions need this and no engine.
+An engine that lists `cpp` writes C++ itself: set `"language": "cpp"` and `--out fast.hpp`.
+The judge compiles every C++ version, links it into its test program, and compares it with
+the original as it does Rust versions. The result is a header with everything in namespace
+`bitloom_JOBNAME`, using vector instructions only after checking the processor while running.
+C code can call it through a small C++ file with `extern "C"` functions.
 
-Use an engine when the function fits one and the patterns or rules are fixed when the program
-is built. Patterns loaded while running do not fit. The engine's output is Rust, so the
-project then needs `rustc` to build. Say so in your report, and weigh that cost: if plain C is
-nearly as fast, prefer it.
-1. Put the C function in `original.c` (or `.cpp`), copied unchanged, and name it in the job:
-   `"native": ["original.c"]`. In C++, put `extern "C"` before the function.
+1. Put the existing C or C++ function in `original.c` (or `.cpp`), copied unchanged, and name
+   it in the job: `"native": ["original.c"]`. In C++, put `extern "C"` before the function.
 2. `original.rs` only passes the input on:
    ```rust
    use super::common::Answer;
@@ -136,25 +170,40 @@ nearly as fast, prefer it.
        answer.words = unsafe { count_words(input.as_ptr(), input.len()) };
    }
    ```
-3. Beside the generated `fast.rs`, write a small `bridge.rs` with `mod fast;` and one
-   `#[no_mangle] pub unsafe extern "C" fn` with the C function's name and arguments. A null
-   pointer with length 0 is not a valid slice: return early. Give memory back the way C expects.
-4. Have the project's own build make a library from it and link it:
-   `rustc --edition 2021 -O -C panic=abort --crate-type=staticlib bridge.rs -o libfast.a`.
+3. Include the generated header, call it, and keep the old function in a test.
 
-Whichever way, keep the old function in a test and compare the two on many inputs: empty,
-short, every length up to 300, random, and real. Build that test with
-`-fsanitize=address,undefined` as well. Never read past the end of a buffer, even when the
-answer would not change. Functions with special instructions need
+When only Rust-writing engines fit, the project would need `rustc` to build. Say so, and
+weigh it against a direct C or C++ rewrite. To use Rust anyway: beside the generated
+`fast.rs`, write `bridge.rs` with `mod fast;` and one `#[no_mangle] pub unsafe extern "C" fn`
+with the C function's name and arguments (a null pointer with length 0 is not a valid slice:
+return early), and build it with
+`rustc --edition 2021 -O -C panic=abort --crate-type=staticlib bridge.rs -o libfast.a`.
+
+Whichever way, compare old and new on many inputs: empty, short, every length up to 300,
+random, and real, also built with `-fsanitize=address,undefined`. Never read past the end of
+a buffer, even when the answer would not change. Functions with special instructions need
 `__attribute__((target("avx2")))`, a check with `__builtin_cpu_supports`, and a plain version.
 
-### Your own engine
+### A new engine
 
-Read `bitloom/engines/__init__.py`, which explains every method, and `bytes.py` as a model.
-Put a class `Engine` in a `.py` file beside the job and name that file in `"engine"`. List
-the ordinary good ways of writing the function in `ordinary()`, so that yours has to beat
-them. A custom engine must have `original`. If the judge reports a wrong answer, the engine
-is wrong.
+Make one when no engine fits and the same kind of problem is likely to come up again in
+other code. Otherwise rewrite directly.
+
+1. `python3 -m bitloom new-engine NAME` copies `bitloom/engines/_template` to
+   `optimized/engines/NAME`: a small working engine with `manifest.json`, `ENGINE.md`,
+   `engine.py` (settings and recipes, no code writing) and `generators/rust.py` and
+   `generators/cpp.py`, which turn a recipe into each language.
+2. Change all of them. A recipe is plain data naming a strategy; the generators write it.
+   List the ordinary good ways of writing the function in `ordinary()`, so that yours has to
+   beat them, and inputs likely to break versions in `awkward()`.
+3. In `manifest.json`, claim only what is implemented and tested. Run the engine's own test:
+   `python3 -m unittest discover -s optimized/engines/NAME/tests`.
+4. Use it through a job like any engine. An engine that does not ship with Bitloom must have
+   `original`. If the judge reports a wrong answer, the engine is wrong.
+
+Keep project details out of an engine, so it could later be moved into `bitloom/engines/`
+for other projects. It stays project-local until it has been checked there.
+`examples/engines/swar_count` was made this way.
 
 ## 4. Run it
 
@@ -173,8 +222,9 @@ program. Elsewhere the result stays correct but slower.
 
 ## 5. Put it in and measure again
 
-The generated file is a module named after the file: `src/fast.rs` needs `mod fast;` and is
-called as `fast::scan`. Add packages named at its top, if any. Totals are `u64`.
+A generated Rust file is a module named after the file: `src/fast.rs` needs `mod fast;` and is
+called as `fast::scan`. Add packages named at its top, if any. Totals are `u64`. A generated
+C++ header is included and called as `bitloom_JOBNAME::scan`.
 
 Run the project's own tests. Then write one that compares the new function with the kept
 original on many inputs: empty, short, random, real, and with invalid text. Compare the whole program's output and time before and after, and against an obvious tool if there is
@@ -184,8 +234,9 @@ buffers can cost more than the work.
 
 ## Report
 
-Say which engine you chose and why, the speeds of `original`, `best ordinary` and `best
-found`, and the whole program's time before and after. If `chosen_by_search` is false, say
+Say which path you took and why, which engines were considered and what the selector said,
+the speeds of `original`, `best ordinary` and `best found` for each engine, which won a
+contest, and the whole program's time before and after. If `chosen_by_search` is false, say
 that ordinary code won. Versions are tested on many inputs, not proven correct.
 
-Needs Linux, Python 3.11+, and Rust with Cargo.
+Needs Linux, Python 3.11+, Rust with Cargo, and for C++ output a C++17 compiler.

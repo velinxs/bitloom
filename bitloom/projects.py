@@ -107,7 +107,12 @@ class Native:
             # C projects can contain Rust parts. Cargo reads these settings, so the Rust functions
             # can be told apart too.
             environment.update(profiler.SETTINGS)
-            environment["RUSTFLAGS"] = f"{environment.get('RUSTFLAGS', '')} {profiler.FRAMES}".strip()
+            # Cargo ignores RUSTFLAGS when CARGO_ENCODED_RUSTFLAGS is set, so add to that one then.
+            if "CARGO_ENCODED_RUSTFLAGS" in environment:
+                flags = [f for f in environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") if f]
+                environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*flags, profiler.FRAMES])
+            else:
+                environment["RUSTFLAGS"] = f"{environment.get('RUSTFLAGS', '')} {profiler.FRAMES}".strip()
         if purpose == "checked":
             environment["ASAN_OPTIONS"] = "detect_leaks=0"
         try:

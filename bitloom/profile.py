@@ -253,6 +253,9 @@ def table(result, least=0.01):
 
 
 def slowest(result, most=5):
-    """The functions with most time of their own, libraries included, as lines of text."""
-    return "\n".join(f"{f['own'] * result.seconds:8.3f} {f['own']:6.1%}  {f['name']}  ({f['file']}:{f['line']})"
-                     for f in result.functions[:most])
+    """The functions with most time of their own, libraries included, as lines of text. Each
+    says how much faster the whole program could become at most, were that time to vanish."""
+    def at_most(share):
+        return f"{1 / (1 - share):.2f}x" if share < 1 else "unlimited"
+    return "\n".join(f"{f['own'] * result.seconds:8.3f} {f['own']:6.1%}  {f['name']}  ({f['file']}:{f['line']}), "
+                     f"whole program at most {at_most(f['own'])} faster" for f in result.functions[:most])

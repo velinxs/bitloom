@@ -1,0 +1,11 @@
+{
+  "name": "count_line_ends",
+  "request": "count the line ends in a buffer as fast as possible",
+  "assumptions": ["a line end is byte 10"],
+  "language": "cpp",
+  "engines": [
+    {"engine": "bytes", "settings": {"outputs": [{"name": "lines", "kind": "count", "in": "10"}]}, "original": "contest/original_bytes.rs"},
+    {"engine": "swar_count", "settings": {"in": "10"}, "original": "contest/original_swar.rs"}
+  ],
+  "native": ["contest/count_lines.cpp"]
+}

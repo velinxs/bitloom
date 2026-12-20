@@ -18,7 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from bitloom import judge
 from bitloom.__main__ import cpu_levels, private_folder
-from bitloom.engines import JobError, bytes as byte_engine, patterns as pattern_engine
+from bitloom.engines import JobError
+from bitloom.engines.bytes import engine as byte_engine
+from bitloom.engines.patterns import engine as pattern_engine
+from bitloom.engines.bytes.generators import rust as rust_writer
 from bitloom.job import load
 
 LEVELS = cpu_levels()
@@ -106,7 +109,8 @@ class Correct(Case):
 
     def test_fallback_without_vector_instructions(self):
         for job, module in ((self.load(PATTERN_JOB), pattern_engine), (self.load(BYTE_JOB), byte_engine)):
-            with mock.patch.object(module, "has_features", lambda level: "false"):
+            target = rust_writer if module is byte_engine else module
+            with mock.patch.object(target, "has_features", lambda level: "false"):
                 self.judge(job, job.engine.starts(self.sample))
 
 

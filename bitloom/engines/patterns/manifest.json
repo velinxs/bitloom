@@ -1,0 +1,18 @@
+{
+  "name": "patterns",
+  "version": "1.0.0",
+  "description": "Finds every occurrence of many fixed byte patterns, with ?? for any byte, in a byte buffer or a stream.",
+  "languages": ["rust"],
+  "operations": ["pattern_matching", "substring_search", "signature_scanning"],
+  "input_types": ["byte_buffer", "byte_stream"],
+  "output_types": ["matches"],
+  "requires": {"pure": true, "deterministic": true, "floating_point": false},
+  "architectures": ["x86_64"],
+  "optional_cpu_features": ["avx2", "avx512f", "avx512bw"],
+  "scalar_fallback": true,
+  "supports_streaming": true,
+  "supports_mutable_input": false,
+  "preserves_order": true,
+  "strategies": ["library_automaton", "bit_tables", "simd", "bitwise_logic", "loop_unrolling"],
+  "min_useful_input_bytes": 256
+}

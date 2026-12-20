@@ -1,17 +1,16 @@
-"""What an engine is, and how one is found.
+"""What an engine is.
 
-An engine knows one kind of problem. It writes many Rust versions of the same function
-and suggests changes to them. It never decides whether a version is correct or fast.
-judge.py does that, in the same way for every engine.
+An engine knows one kind of problem. It describes versions of the same function as
+recipes: plain data that says which strategy to use, with no code in it. It turns a recipe
+into Rust or C++, and suggests changes to recipes. It never decides whether a version is
+correct or fast. judge.py does that, in the same way for every engine.
 
-To write a new engine, put a class named Engine in a Python file, based on the class
-below, and give the file's path as "engine" in the job.
+Each engine is a folder: manifest.json says what it can do, ENGINE.md how to use it, and
+engine.py holds a class named Engine based on the class below. registry.py finds them.
+Copy engines/_template to make a new one (`python3 -m bitloom new-engine NAME`).
 """
 
-from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
-
-BUILT_IN = ("patterns", "bytes")
 
 # The CPU features each level needs, and how many bytes one vector holds.
 FEATURES = {"avx2": "avx2,popcnt,bmi1,bmi2", "avx512": "avx2,avx512f,avx512bw,popcnt,bmi1,bmi2"}
@@ -28,10 +27,17 @@ def has_features(level):
 
 
 class Engine:
-    """Base for all engines. A recipe is a plain dict describing one version."""
+    """Base for all engines. A recipe is a plain dict describing one version.
+
+    The parts of the method list in the architecture notes map onto these methods:
+    capabilities = the manifest, analyze = __init__ and starts, generate_candidates = starts,
+    mutate = mutate, emit = version and emit, describe = describe,
+    generate_edge_cases = awkward.
+    """
 
     crates = {}            # Rust packages the generated code may use, as {name: version}
     entries = ["judged"]   # functions in each version to check; only the first is timed
+    manifest = {"languages": ["rust"]}  # replaced by the engine's manifest.json when loaded
 
     def __init__(self, settings, folder, levels):
         """settings comes from the job. folder is where the job file is. levels lists the
@@ -80,17 +86,51 @@ class Engine:
         return "\n".join([*(f"// {line}" for line in notes), "#![allow(dead_code, unused_parens, unused_unsafe)]", "",
                           self.common(), "", self.version(recipe), ""])
 
+    def capabilities(self):
+        """What this engine says it can do: its manifest."""
+        return self.manifest
+
+    def cpp_version(self, recipe, tag):
+        """For engines that list cpp among their languages: C++ for one version, to be judged.
+
+        Returns (C++ source, Rust). The C++ must define extern "C" functions whose names
+        start with `tag`. The Rust is put in place of version(recipe): it declares those
+        functions and defines every function in `entries` by calling them.
+        """
+        raise JobError(f"the engine {self.manifest.get('name')} cannot write C++")
+
+    def cpp_module(self, recipe, notes, name):
+        """For engines that list cpp among their languages: the finished C++ header, with
+        everything in namespace `name`."""
+        raise JobError(f"the engine {self.manifest.get('name')} cannot write C++")
+
+    def emit(self, recipe, language, notes=(), name="bitloom"):
+        """The finished file for an application, in "rust" or "cpp". C++ goes in namespace `name`."""
+        if language not in self.manifest["languages"]:
+            raise JobError(f"the engine {self.manifest.get('name')} does not write {language}")
+        if language == "rust":
+            return self.module(recipe, list(notes))
+        return self.cpp_module(recipe, list(notes), name)
+
 
 def find(name, folder):
-    """Load a built-in engine by name, or an engine file that sits beside the job."""
-    if name in BUILT_IN:
-        return import_module(f"{__name__}.{name}").Engine, None
+    """The engine a job names, as (Engine class, path of code not built in, or None).
+
+    A name is looked up in the registry: the built-in engines, the job's own engines/
+    folder, and optimized/engines/ in the current folder. A name ending in .py is an
+    engine file beside the job, the older way of adding one.
+    """
+    if not name.endswith(".py"):
+        from ..registry import default_folders, find as look_up
+        kind, entry = look_up(name, [folder / "engines", *default_folders()])
+        return kind, None if entry.built_in else entry.folder / "engine.py"
     path = folder / name
-    if path.suffix != ".py" or not path.is_file():
-        raise JobError(f"engine must be one of {list(BUILT_IN)} or a .py file beside the job")
+    if not path.is_file():
+        raise JobError(f"{name} is not a file beside the job")
     spec = spec_from_file_location("custom_engine", path)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     if not issubclass(getattr(module, "Engine", object), Engine):
         raise JobError(f"{name} must contain a class Engine based on bitloom.engines.Engine")
+    module.Engine.manifest = {"name": path.stem, "languages": ["rust"]}
     return module.Engine, path

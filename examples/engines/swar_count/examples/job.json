@@ -1,0 +1,9 @@
+{
+  "name": "count_line_ends",
+  "request": "count the line ends in a buffer",
+  "assumptions": ["a line end is byte 10"],
+  "engine": "swar_count",
+  "settings": {"in": "10"},
+  "original": "original.rs",
+  "examples": [{"text": "a\nb\n", "count": 2}, {"text": "", "count": 0}]
+}

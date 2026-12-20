@@ -60,6 +60,7 @@ class OptimizeTest(unittest.TestCase):
         """Run one round, with `change(folder)` standing in for the agent. Returns what was printed."""
         def agent(name, model, prompt, copy, run, home, api_url):
             change(copy)
+            decide(copy)
             return "Changed the sum."
         with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
             optimize.optimize(self.project, "adder", None, None, None, "claude", None, 1, self.work, lambda text: None)
@@ -116,6 +117,20 @@ class OptimizeTest(unittest.TestCase):
 
     def test_no_change_stops(self):
         self.assertIn("nothing worth changing", self.run_with(lambda copy: None))
+
+    def test_change_without_engine_decision_is_thrown_away(self):
+        for record, reason in ((None, "no engine decision was recorded"), ({"path": "D"}, "a path of A, B or C")):
+            def agent(name, model, prompt, copy, run, home, api_url, record=record):
+                (copy / "src/main.rs").write_text(QUICK)
+                if record:
+                    decide(copy, record)
+                return "Changed the sum."
+            with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
+                optimize.optimize(self.project, "adder", None, None, None, "claude", None, 1, self.work, lambda t: None)
+            self.assertIn(reason, str(printed.call_args_list))
+            self.assertEqual(self.git("branch", "--list", "bitloom/*"), "")
+            shutil.rmtree(self.work)
+            self.work.mkdir()
 
     def test_uncommitted_changes_are_refused(self):
         (self.project / "src/main.rs").write_text(QUICK)
@@ -178,6 +193,15 @@ class OptimizeTest(unittest.TestCase):
             self.assertEqual(profile.tidy(given), "a::b")
 
 
+def decide(copy, record=None):
+    """Write the engine decision a real agent must leave: path C, a direct rewrite."""
+    folder = copy / "optimized/total"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "decision.json").write_text(json.dumps(record or {
+        "function": "total", "path": "C", "engines_considered": ["bytes", "patterns"],
+        "reason": "arithmetic, which no engine does"}))
+
+
 # The same kind of program in C++: adds up numbers in a slow way. `limit` guards the table.
 SLOW_CPP = """#include <cstdio>
 #include <cstdlib>
@@ -227,6 +251,7 @@ class NativeTest(unittest.TestCase):
         """Run one round in which the stand-in agent writes this text and leaves a build behind."""
         def agent(name, model, prompt, copy, run, home, api_url):
             (copy / "adder.cpp").write_text(text)
+            decide(copy)
             subprocess.run(["make", "-s"], cwd=copy, check=True, capture_output=True)
             return "Changed the sum."
         with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
@@ -237,7 +262,9 @@ class NativeTest(unittest.TestCase):
 
     def test_faster_change_arrives_without_build_files(self):
         self.assertIn("No memory errors were found", self.run_with(QUICK_CPP))
-        self.assertEqual(optimize.git(self.project, "diff", "--name-only", "main", "bitloom/optimize-1"), "adder.cpp")
+        # The change, and the agent's record of why it took that path. No build files.
+        self.assertEqual(optimize.git(self.project, "diff", "--name-only", "main", "bitloom/optimize-1"),
+                         "adder.cpp\noptimized/total/decision.json")
 
     def test_bad_changes_are_thrown_away(self):
         for text, reason in ((QUICK_CPP.replace("sum *= rounds", "sum *= 3"), "output changed"),
@@ -266,9 +293,14 @@ int main(void) { printf("%lu\\n", rust_total(300000000)); }
         build = ("cargo build --release --manifest-path part/Cargo.toml && "
                  "cc -O2 -o mix mix.c part/target/release/libpart.a -lpthread -ldl -lm")
         top, project = optimize.prepare(self.project, "./mix", None, build)
-        found = optimize.find_slow(project, top, self.work / "profiled")
-        self.assertEqual((found.functions[0]["name"], found.functions[0]["file"]), ("rust_total", "part/src/lib.rs"))
-        self.assertRegex(profile.table(found), r"main  \(mix.c:\d+\)\n +[\d.]+ +[\d.]+%    rust_total  \(part/src/lib.rs")
+        # Cargo ignores RUSTFLAGS when CARGO_ENCODED_RUSTFLAGS is set. Then the Rust part used
+        # to lose its frame pointers, and the profile lost the C function that called it.
+        for variable in ({}, {"CARGO_ENCODED_RUSTFLAGS": "-Copt-level=3"}):
+            with mock.patch.dict(os.environ, variable):
+                found = optimize.find_slow(project, top, self.work / f"profiled{len(variable)}")
+            self.assertEqual((found.functions[0]["name"], found.functions[0]["file"]), ("rust_total", "part/src/lib.rs"))
+            self.assertRegex(profile.table(found), r"main  \(mix.c:\d+\)\n +[\d.]+ +[\d.]+%    rust_total  \(part/src/lib.rs")
+            self.assertEqual(list(found.tree.calls), ["main"])  # no sample lost its caller
 
     def test_profile_finds_the_slow_function(self):
         top, project = optimize.prepare(self.project, "./adder", None)

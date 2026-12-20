@@ -26,7 +26,7 @@ from collections import Counter
 from dataclasses import dataclass
 import re
 
-from . import FEATURES, WIDTH, Engine as Base, JobError, has_features
+from .. import FEATURES, WIDTH, Engine as Base, JobError, has_features
 
 SCRAMBLE = 0x9E3779B1
 HIDE = 0xA5  # stored signature bytes are XORed with this

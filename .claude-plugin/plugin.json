@@ -1,5 +1,5 @@
 {
   "name": "bitloom",
-  "version": "0.4.0",
-  "description": "Picks or builds an optimization engine for a slow Rust, C or C++ function, and keeps a faster version only if it matches the original."
+  "version": "0.5.0",
+  "description": "Checks its optimization engines first for a slow Rust, C or C++ function, uses or builds one when it fits, and keeps a faster version only if it matches the original."
 }

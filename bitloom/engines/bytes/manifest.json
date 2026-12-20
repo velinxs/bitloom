@@ -1,0 +1,18 @@
+{
+  "name": "bytes",
+  "version": "1.0.0",
+  "description": "Counts bytes that belong to sets, counts runs of such bytes, and replaces bytes by a table, all in one pass over a byte buffer.",
+  "languages": ["rust", "cpp"],
+  "operations": ["byte_count", "run_count", "byte_map"],
+  "input_types": ["byte_buffer"],
+  "output_types": ["count", "counts", "byte_buffer"],
+  "requires": {"pure": true, "deterministic": true, "floating_point": false, "depends_on_neighbours": false},
+  "architectures": ["x86_64"],
+  "optional_cpu_features": ["avx2", "avx512f", "avx512bw"],
+  "scalar_fallback": true,
+  "supports_streaming": true,
+  "supports_mutable_input": false,
+  "preserves_order": true,
+  "strategies": ["scalar", "separate_loops", "lookup_tables", "simd", "loop_unrolling"],
+  "min_useful_input_bytes": 64
+}

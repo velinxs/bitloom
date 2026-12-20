@@ -1,5 +1,69 @@
 # Neural gate optimizer implementation plan
 
+## Engine-first architecture, 20 December 2026
+
+This section replaces the plan below where they differ. No neural networks or learned selection.
+
+### What existed at commit 3e6f52f
+
+| Asked for | State | Where |
+|---|---|---|
+| Profile, baseline, accept by 2% and 75% of pairs, reprofile | Done | `optimize.py`, `profile.py` |
+| Independent judge: own inputs, held-out timing, interleaved rounds | Done | `judge.py`, `harness.rs` |
+| Engine interface: ordinary, starts, mutate, version, describe, awkward | Done, Rust only | `engines/__init__.py` |
+| Two engines, `bytes` and `patterns` | Done, Rust only | `engines/` |
+| Cache with a fingerprint of everything read | Done | `__main__.py` |
+| Sandboxed agent, any OpenAI-style API | Done | `sandbox.py`, `agent.py` |
+| Engine-first skill | Missing: the skill said to try an ordinary fix first | `skills/bitloom/SKILL.md` |
+| Manifests, discovery, template, selection with reasons | Missing | |
+| Several engines competing | Missing: one engine per job | |
+| C++ output | Missing: engines wrote Rust only | |
+| `--budget 1` built 11 versions | Bug: starting recipes ignored the budget | `judge.search` |
+| A tie could replace the original | Bug: an ordinary version listed first won ties | `judge.search` |
+
+### Plan (all done, 20 December 2026; see the results below)
+
+1. Fix the two judge bugs, and harden the mixed C and Rust profile.
+2. Each engine becomes a folder with `manifest.json`, `ENGINE.md` and `engine.py`. `registry.py` reads manifests only, never engine code. `engines/_template/` is the starting point for new ones.
+3. `selector.py` compares a function description, written by the agent, with every manifest. Hard requirements exclude; the rest only ranks. Every engine gets a stated reason.
+4. A recipe stays language-free. `emit(recipe, language)` turns it into Rust or C++. The `bytes` engine gets a C++ generator that shares its vector plan with the Rust one; the judge links C++ versions into its harness through C functions.
+5. A job may list several engines. Each searches with the same budget against the same original; the winners race on held-out data, and the original stays unless beaten by 2%.
+6. Recipes that won are kept apart from CPU-specific results and are tried again first on other machines, still judged.
+7. The skill and `optimize` make the agent check engines first and record path A, B or C with reasons.
+8. Tests for each part, a new engine made from the template, and a contest between two engines.
+
+### Results
+
+- `bitloom engines` and `bitloom select` read manifests only; a test puts `raise SystemExit`
+  in an engine's code and shows that listing and selecting never run it.
+- `--budget N` now builds at most N of the engine's versions; the ordinary versions and the
+  original are measured on top and reported as `baselines`. A tie, or a gain under 2%,
+  keeps the original (`judge.pick`, tested on exact ties and close calls).
+- The `bytes` engine writes C++ as well as Rust, from the same recipes and the same vector
+  plan. On 8.3 MB of text, C++ code counting lines and words and lower-casing ran at
+  0.445 GB/s; the best ordinary C++ version at 1.17 GB/s; the C++ version the search found
+  (AVX-512) at 14.9 to 15.7 GB/s over two runs. Its header gave the same answers as the
+  original C++ function when fed in two pieces.
+- `swar_count` was made with `bitloom new-engine` and races `bytes` in
+  `examples/contest.json`. On line counting in C++: `bytes` 6.4x faster than the original;
+  `swar_count` lost (3.4 GB/s against 3.9 for the original, which the compiler already
+  vectorizes), and the tie rule kept the original for it.
+- The mixed C and Rust profile could lose the C caller when `CARGO_ENCODED_RUSTFLAGS` was
+  set, because Cargo then ignores `RUSTFLAGS` and the Rust code had no frame pointers (seen in
+  the disassembly). Fixed and tested. The reviewer's failure could not be reproduced here, so
+  this is the likely cause, not a proven one.
+
+### Limits
+
+- `patterns` writes Rust only. C++ for it is the next step for C and C++ projects.
+- Engines compete only when the job lists them, each with its own bridge to the original.
+  Their winners are compared through each one's speed-up over the original in its own test
+  program, timed in turns, since their answer types differ.
+- The function description is written by the agent; the selector trusts it. A wrong
+  description can only exclude an engine wrongly or include one that then fails the judge.
+- Remembered recipes are tried first on another computer but always judged again there.
+- x86-64 only for vector code; other processors get the plain versions.
+
 ## Status, 19 December 2026
 
 This section replaces the plan below where they differ. The rest is kept as a record.

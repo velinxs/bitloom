@@ -61,11 +61,12 @@ It won't help code that is slow because it waits for a website, a disk or a data
 
 ## Who does what?
 
-- **The AI** (Claude Code or a similar assistant) reads your code, works out what kind of problem it is, and picks an *engine*.
-- **The engine** writes the versions. There is one for [finding patterns](bitloom/engines/patterns.py) and one for [counting and cleaning](bitloom/engines/bytes.py). The AI can also [write a new one](bitloom/engines/__init__.py).
+- **The AI** (Claude Code or a similar assistant) reads your code and works out what it computes.
+- **The engines** each know one kind of problem, and write many versions of a function in Rust or C++. There is one for [finding patterns](bitloom/engines/patterns/ENGINE.md) and one for [counting and cleaning](bitloom/engines/bytes/ENGINE.md). Each says what it can do in a small `manifest.json`.
+- **The selector** compares the AI's description of the function with every manifest, and says which engines fit and why the others don't. When none fits, the AI either [makes a new engine from the template](bitloom/engines/_template/ENGINE.md) or rewrites the function directly. When several fit, they compete.
 - **The judge** compares every version with your original on more than a thousand tricky inputs, then times them. The engine never grades its own work. If any version gives a wrong answer, the build stops, because that means the engine has a bug.
 
-The AI is only used while building. Your finished program is plain Rust with no AI inside.
+The AI is only used while building. Your finished program is plain Rust or C++ with no AI inside.
 
 ## Try it
 
@@ -134,6 +135,16 @@ python3 -m bitloom optimize path/to/project --run "./mytool input.txt" \
 Your code stays in C or C++, and only slow functions change. There is one more check: C and C++ can give the right answer while reading memory they should not, so Bitloom also runs your command and tests with the compiler's memory checks on. If your project does not pass those to begin with, Bitloom says so and skips them.
 
 On a C++ version of the log tool, the program went from **11.1 seconds to 0.15 seconds** in 14 minutes. All four changes were ordinary C++, with no Bitloom engine. It has not yet been tried on a large C or C++ project.
+
+#### See the engines
+
+```sh
+python3 -m bitloom engines                      # what each engine does
+python3 -m bitloom select function.json         # which fit this function, and why
+python3 -m bitloom new-engine my_engine         # start a new one in optimized/engines/
+```
+
+`examples/contest.json` makes two engines race on the same C++ job: the built-in `bytes`, and `swar_count`, made from the template. On this computer, `bytes` won with a version 6.4 times faster than the original C++; `swar_count`'s best was slower than the original, so the original stayed for it.
 
 ### Use it on one function
 
