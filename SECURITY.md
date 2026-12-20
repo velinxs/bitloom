@@ -10,12 +10,14 @@ Bitloom is a research tool. It has not had a security audit.
 - Cargo may download and build the packages an engine names.
 - A job can point to any file you can read, and error messages may quote parts of it.
 
-- Saved results are reused without being checked again. They are kept in `~/.cache/bitloom`. Do not point `--cache` at a folder you did not create.
+- Saved results are reused without being checked again. They are kept in `~/.cache/bitloom`, or in `$XDG_CACHE_HOME/bitloom` when that variable is an absolute path. Do not point `--cache` at a folder you did not create.
 
 **`bitloom optimize` lets an AI agent change and run code.** Only use it on projects you trust.
 
-- It works in a copy. Accepted changes arrive as a git branch, and nothing is merged.
-- The agent's shell commands run in a sandbox. With Claude Code, Bitloom uses bubblewrap: commands cannot see your home folder or environment variables, and can write only to the copy. They can use the network, to download Rust packages. Codex uses its own sandbox.
+- It works in a copy of the last commit. Accepted changes arrive as a git branch, and nothing is merged. You stay on the branch you were on.
+- The agent's shell commands run in a sandbox.
+  - With Claude Code, Bitloom uses bubblewrap. The command starts with an empty environment. It can read system directories, the Rust toolchain, Bitloom, the original project folder, and the files named in the command. It can write to the copy, to a private folder Bitloom makes for the agent's downloads and cache, and to a private `/tmp`. The copy's `.git` directory is read-only. The rest of your home folder is not visible. The network stays on, so Cargo can download packages.
+  - Codex uses its own sandbox, and that sandbox has no network. Bitloom downloads the packages the project and the built-in engines need before the agent starts.
 - Claude Code does not load settings from the project being changed, and a change that touches git's own files is thrown away.
 - The sandbox does not cover what follows. Bitloom builds the changed project, runs its tests and runs the program as you, without a sandbox, before you have reviewed anything.
 - The code and the output of commands are sent to the AI provider you use.

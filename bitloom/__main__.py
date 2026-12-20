@@ -123,7 +123,8 @@ def main():
             command.add_argument("--budget", type=int, default=128, help="how many versions to try")
             command.add_argument("--seed", type=int, default=1)
             command.add_argument("--cache", type=Path,
-                                 help="where results are kept, normally ~/.cache/bitloom. "
+                                 help="where results are kept: ~/.cache/bitloom, or "
+                                      "$XDG_CACHE_HOME/bitloom when that variable is an absolute path. "
                                       "Only use a folder whose contents you trust")
     for action in ("profile", "optimize"):
         command = commands.add_parser(action)

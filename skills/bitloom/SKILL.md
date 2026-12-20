@@ -12,9 +12,10 @@ the original if nothing beats it. Never edit the generated file, and never weake
 ## 1. Find out whether it matters
 
 Time the whole program on realistic input and find the share spent in the function. For a
-Rust, C or C++ program, `python3 -m bitloom profile PROJECT --run "PROGRAM ARGUMENTS"`
-lists every function's share. For C and C++, PROGRAM is its path after the build, and
-`--build "COMMAND"` says how to build it if that is not plain Make or CMake. If it is
+Rust, C or C++ program in a git checkout, `python3 -m bitloom profile PROJECT --run "PROGRAM ARGUMENTS"`
+lists every function's share of processor time, measured on the files as they are now. For C and C++,
+PROGRAM is its path after the build, and `--build "COMMAND"` says how to build it if that is not
+plain Make or CMake. If it is
 20% of the time, making it infinitely fast saves 20%. Below about 10%, say so and stop.
 
 Start with the largest share. After each fix, time everything again: once the slowest part
@@ -36,7 +37,8 @@ disk or network, and code that is slow because of its algorithm do not fit. Fix 
 ordinary way, and check the new code against the old one on many inputs.
 Do not bend a function to fit an engine. If part of it fits, split it and do only that part.
 
-`~/.cache/bitloom/history.jsonl`, if present, records what worked for earlier jobs.
+`~/.cache/bitloom/history.jsonl` records what worked for earlier jobs, if the file is
+there. When `XDG_CACHE_HOME` is an absolute path, the file is `$XDG_CACHE_HOME/bitloom/history.jsonl`.
 
 ## 3. Write the job
 
@@ -76,7 +78,8 @@ write control characters as `\u000b`, or use `"hex"`.
 
 `"settings": {"signatures": "patterns.ndb"}`, one pattern per line as `Name:0:*:hex`. Names
 use letters, digits and `. _ - /`. Make hex with `printf '%s' 'TEXT' | xxd -p | tr -d '\n'`.
-`??` matches any one byte. Each pattern needs four fixed bytes in a row near its start. No
+`??` matches any one byte. Each pattern needs four fixed bytes in a row within its first
+256 bytes. Blank lines and lines starting with `#` are skipped. Every name is unique. No
 character classes and no ignoring case: search for the fixed part and check the rest after.
 - `Answer` is `Vec<Hit>`, every match, sorted by `offset` and then `signature` (line number
   among the patterns, from 0). If the original numbers its patterns, keep the same order:
@@ -88,14 +91,16 @@ character classes and no ignoring case: search for the fixed part and check the 
   }
   ```
 - Example: `{"text": "xxABCD", "matches": [["Name", 2]]}`. `"hex"` may replace `"text"`.
-- Use: `signatures::scan(&bytes, &mut hits)`, or `scan_stream(&mut file, &mut buffer, &mut hits)?`
-  for files. Names are in `SIGNATURES[hit.signature as usize].name`.
+- Use: empty `hits` first, then `signatures::scan(&bytes, &mut hits)`, or
+  `scan_stream(&mut file, &mut buffer, &mut hits)?` for files. Both append, then sort the
+  matches they added. Names are in `SIGNATURES[hit.signature as usize].name`.
 
 ### Engine `bytes`
 
 Sets of bytes are decimal values and ranges, such as `"48-57 95"`. Take them from the code,
-not from habit: "whitespace" differs between programs. Where `changes` overlap, the first
-one that covers a byte applies.
+not from habit: "whitespace" differs between programs. An output's name is lowercase and
+starts with a letter, such as `word_count`. Where `changes` overlap, the first one that
+covers a byte applies. `add` wraps inside one byte. `become` replaces the byte.
 ```json
 "settings": {"outputs": [
   {"name": "lines", "kind": "count", "in": "10"},
@@ -162,7 +167,8 @@ python3 -m bitloom build path/to/job.json --sample DATA --out path/to/src/fast.r
 `check` confirms the settings, examples and original agree. If not, find out which is wrong.
 DATA is a file or folder of real typical input, at least 128 KiB and better 16 MiB. Do not
 invent it. A build takes 10 to 90 seconds. Let nothing else run meanwhile. Results are kept
-in `~/.cache/bitloom`. Never point `--cache` at a folder that came with a project. Build on the kind of CPU that will run the
+in `~/.cache/bitloom`, or in `$XDG_CACHE_HOME/bitloom` when that variable is an absolute path.
+Never point `--cache` at a folder that came with a project. Build on the kind of CPU that will run the
 program. Elsewhere the result stays correct but slower.
 
 ## 5. Put it in and measure again

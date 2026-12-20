@@ -88,19 +88,21 @@ It is a demo, not a real antivirus. It only looks for harmless test patterns.
 python3 -m bitloom optimize path/to/project --run "mytool input.txt"
 ```
 
-`--run` is a typical use of your program, starting with its name. Bitloom then:
+`--run` is a typical use of your program, starting with its name. Bitloom runs that command many times, from the project folder. The project has to be a git checkout with no uncommitted changes, and its tests have to pass already. The command has to print the same output, and exit with the same code, every time. Add `--stdin some-file` when the program reads its input that way.
 
-1. **Copies** your project. Your own files are never edited.
-2. **Finds** the functions where the time goes.
-3. **Asks an AI** to speed up the slowest one, with Bitloom or with an ordinary fix.
-4. **Checks** the change. The output must be identical, the tests must pass, and the whole program must be faster. Otherwise the change is thrown away.
-5. **Repeats**, then leaves the accepted changes on a new git branch for you to review.
+Bitloom then:
+
+1. **Copies** the last commit. Your files stay as they are. Untracked files are not in the copy.
+2. **Finds** the functions where the time goes. It stops when no function spends 10% or more of the time on its own.
+3. **Asks an AI** to speed up the slowest one that can be made faster, with Bitloom or with an ordinary fix. Each attempt stops after an hour.
+4. **Checks** the change. The command's printed output and exit code must be identical. The tests must pass, and files already in a `tests` folder must not be edited or deleted. The program must be clearly faster: at least 2% faster, and faster on at least three quarters of the repeated runs. Otherwise that change is thrown away and Bitloom stops. Text on the error stream, and files the program writes, are not compared.
+5. **Repeats** after each change it keeps, up to 3 times (`--rounds`). Accepted changes land on a new branch, `bitloom/optimize-1` or the next free number. The branch you are on stays as it is.
 
 On the log tool above, it went from **6.38 seconds to 0.06 seconds** without any help. That took 16 minutes and four changes (`--rounds 4`; the normal limit is 3). Two used Bitloom, one a hash map and one a well-known package. That tool was written to be slow, so expect less from code that is already good.
 
-It uses your [Claude Code](https://claude.com/claude-code) account, and needs git, gcc, binutils and bubblewrap. `--agent codex` uses Codex instead, but that has not been tried on a real project yet. To only see where the time goes, without any AI, use `profile` in place of `optimize`.
+It uses your [Claude Code](https://claude.com/claude-code) account. It needs git, gcc and binutils, and bubblewrap when the agent is Claude. `--agent codex` uses Codex instead. That has not been tried on a real project yet, and Codex's sandbox has no network. To only see where the time goes, without any AI, use `profile` in place of `optimize`. `profile` needs git, gcc and binutils, and it measures the files as they are now, including uncommitted edits.
 
-The output is only compared for the command you give, and files your program writes are not compared. Pick a command that uses most of the program, and have good tests.
+Pick a command that uses most of the program, and have good tests.
 
 #### C and C++
 
