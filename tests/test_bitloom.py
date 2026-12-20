@@ -22,6 +22,7 @@ from bitloom.engines import JobError
 from bitloom.engines.bytes import engine as byte_engine
 from bitloom.engines.patterns import engine as pattern_engine
 from bitloom.engines.bytes.generators import rust as rust_writer
+from bitloom.engines.patterns.generators import rust as pattern_rust
 from bitloom.job import load
 
 LEVELS = cpu_levels()
@@ -109,7 +110,7 @@ class Correct(Case):
 
     def test_fallback_without_vector_instructions(self):
         for job, module in ((self.load(PATTERN_JOB), pattern_engine), (self.load(BYTE_JOB), byte_engine)):
-            target = rust_writer if module is byte_engine else module
+            target = rust_writer if module is byte_engine else pattern_rust
             with mock.patch.object(target, "has_features", lambda level: "false"):
                 self.judge(job, job.engine.starts(self.sample))
 

@@ -22,16 +22,19 @@ case, or when the patterns change while the program runs.
 A quick filter finds places that might start a match; an exact check decides. `loop`:
 `library` (the aho-corasick package, the ordinary way), `bits` (one bit table indexed by a
 scramble of four bytes) or `vector` (AND gates on 16-entry lookups, 32 or 64 positions at a
-time). Recipes also choose which four-byte window of each pattern the filter looks for,
+time), and in C and C++ `every` (no filter). Recipes also choose which four-byte window of each pattern the filter looks for,
 and for vectors the level, depth, number of groups, grouping and unrolling.
 
 ## Hardware and compilers
 
-x86-64. Vector versions check the processor while running. Rust only for now.
+x86-64 for vector versions, which check the processor while running. Rust through Cargo; C11
+and C++17 through `cc` and `c++`, with target attributes.
 
 ## Limits
 
-Each pattern needs four fixed bytes in a row within its first 256 bytes. No C++ output yet.
+Each pattern needs four fixed bytes in a row within its first 256 bytes. In C and C++ the
+ordinary baseline sends every position to the exact check's table, since there is no
+ready-made multi-pattern library to compare against; the Rust baseline is aho-corasick.
 
 ## Settings
 

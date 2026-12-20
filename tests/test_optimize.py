@@ -62,7 +62,7 @@ class OptimizeTest(unittest.TestCase):
             change(copy)
             decide(copy)
             return "Changed the sum."
-        with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
+        with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed, skip_engine_checks():
             optimize.optimize(self.project, "adder", None, None, None, "claude", None, 1, self.work, lambda text: None)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
@@ -119,7 +119,8 @@ class OptimizeTest(unittest.TestCase):
         self.assertIn("nothing worth changing", self.run_with(lambda copy: None))
 
     def test_change_without_engine_decision_is_thrown_away(self):
-        for record, reason in ((None, "no engine decision was recorded"), ({"path": "D"}, "a path of A, B or C")):
+        for record, reason in ((None, "no engine decision was recorded"), ({"path": "D"}, "a path of A or B"),
+                               ({"path": "C", "reason": "rewrote it by hand"}, "Hand-written rewrites are not accepted")):
             def agent(name, model, prompt, copy, run, home, api_url, record=record):
                 (copy / "src/main.rs").write_text(QUICK)
                 if record:
@@ -193,13 +194,23 @@ class OptimizeTest(unittest.TestCase):
             self.assertEqual(profile.tidy(given), "a::b")
 
 
-def decide(copy, record=None):
-    """Write the engine decision a real agent must leave: path C, a direct rewrite."""
-    folder = copy / "optimized/total"
+def decide(copy, record=None, name="total"):
+    """Write the engine decision a real agent must leave."""
+    folder = copy / "optimized" / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "decision.json").write_text(json.dumps(record or {
-        "function": "total", "path": "C", "engines_considered": ["bytes", "patterns"],
-        "reason": "arithmetic, which no engine does"}))
+        "function": name, "path": "A", "engines_considered": ["bytes", "patterns"], "reason": "a stand-in's reason"}))
+
+
+def skip_engine_checks():
+    """For tests of the later checks (output, tests, speed), whose stand-in agents edit the
+    code by hand: pretend Bitloom's own run of the engine jobs and the attribution passed.
+    EngineOnlyTest tests those two for real."""
+    stack = __import__("contextlib").ExitStack()
+    stack.enter_context(mock.patch.object(optimize, "verify_engines",
+                                          lambda *a, **k: ([("job", "file", "Engine stand-in", None)], None)))
+    stack.enter_context(mock.patch.object(optimize, "attribution", lambda *a, **k: None))
+    return stack
 
 
 # The same kind of program in C++: adds up numbers in a slow way. `limit` guards the table.
@@ -254,7 +265,7 @@ class NativeTest(unittest.TestCase):
             decide(copy)
             subprocess.run(["make", "-s"], cwd=copy, check=True, capture_output=True)
             return "Changed the sum."
-        with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
+        with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed, skip_engine_checks():
             optimize.optimize(self.project, "./adder", None, None, "make test", "claude", None, 1, self.work,
                               lambda text: None)
         self.assertEqual(optimize.git(self.project, "status", "--porcelain"), "")
@@ -295,9 +306,13 @@ int main(void) { printf("%lu\\n", rust_total(300000000)); }
         top, project = optimize.prepare(self.project, "./mix", None, build)
         # Cargo ignores RUSTFLAGS when CARGO_ENCODED_RUSTFLAGS is set. Then the Rust part used
         # to lose its frame pointers, and the profile lost the C function that called it.
-        for variable in ({}, {"CARGO_ENCODED_RUSTFLAGS": "-Copt-level=3"}):
+        # A setting that turns frame pointers off on purpose must not win either: they come
+        # from a stand-in for rustc that adds the option last.
+        for number, variable in enumerate(({}, {"CARGO_ENCODED_RUSTFLAGS": "-Copt-level=3"},
+                                           {"RUSTFLAGS": "-Cforce-frame-pointers=no"})):
             with mock.patch.dict(os.environ, variable):
-                found = optimize.find_slow(project, top, self.work / f"profiled{len(variable)}")
+                found = optimize.find_slow(project, top, self.work / f"profiled{number}")
+            self.assertEqual(found.orphaned, 0, profile.table(found))
             self.assertEqual((found.functions[0]["name"], found.functions[0]["file"]), ("rust_total", "part/src/lib.rs"))
             self.assertRegex(profile.table(found), r"main  \(mix.c:\d+\)\n +[\d.]+ +[\d.]+%    rust_total  \(part/src/lib.rs")
             self.assertEqual(list(found.tree.calls), ["main"])  # no sample lost its caller
@@ -307,6 +322,136 @@ int main(void) { printf("%lu\\n", rust_total(300000000)); }
         slowest = optimize.find_slow(project, top, self.work / "profiled").functions[0]
         self.assertEqual((slowest["name"].split("::")[-1], slowest["file"]), ("total", "adder.cpp"))
         self.assertGreater(slowest["own"], 0.9)
+
+
+# A program that counts lines and words and makes a lower-case copy, the slow way, twenty times.
+STATS = """use std::fs;
+fn stats(data: &[u8]) -> (u64, u64, Vec<u8>) {
+    let (mut lines, mut words, mut inside) = (0u64, 0u64, false);
+    let mut lower = Vec::with_capacity(data.len());
+    for &b in data {
+        if b == b'\\n' { lines += 1; }
+        let space = matches!(b, 9..=13 | 32);
+        if !space && !inside { words += 1; }
+        inside = !space;
+        lower.push(if b.is_ascii_uppercase() { b + 32 } else { b });
+    }
+    (lines, words, lower)
+}
+fn main() {
+    let data = fs::read("input.txt").unwrap();
+    let (mut lines, mut words, mut sum) = (0, 0, 0u64);
+    for _ in 0..REPEAT {
+        let (l, w, lower) = stats(&data);
+        lines = l; words = w; sum = lower.iter().map(|&x| x as u64).sum();
+    }
+    println!("{lines} {words} {sum}");
+}
+"""
+# The same program calling the code the bytes engine generates in src/fast.rs.
+FAST_STATS = """fn stats(data: &[u8]) -> (u64, u64, Vec<u8>) {
+    let mut lower = vec![0u8; data.len()];
+    let mut state = fast::State::default();
+    fast::scan(data, &mut lower, &mut state);
+    (state.lines, state.words, lower)
+}"""
+JOB = {"name": "text_stats", "request": "count lines and words, and lower-case", "assumptions": [],
+       "engine": "bytes", "settings": {"outputs": [
+           {"name": "lines", "kind": "count", "in": "10"}, {"name": "words", "kind": "runs", "not_in": "9-13 32"},
+           {"name": "lower", "kind": "map", "changes": [{"in": "65-90", "add": 32}]}]},
+       "original": "original.rs", "sample": "../../input.txt", "integrate": "src/fast.rs"}
+
+
+class EngineOnlyTest(unittest.TestCase):
+    """Bitloom runs the agent's engine job itself, and keeps a change only when the engine's
+    choice, not other edits, made the program faster."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project, self.work = Path(temp.name) / "project", Path(temp.name) / "work"
+        self.work.mkdir()
+        (self.project / "src").mkdir(parents=True)
+        (self.project / "Cargo.toml").write_text('[package]\nname = "stats"\nversion = "0.1.0"\nedition = "2021"\n')
+        (self.project / ".gitignore").write_text("target\nCargo.lock\n")
+        (self.project / "src/main.rs").write_text(STATS.replace("REPEAT", "20"))
+        words = [b"Alpha", b"beta", b"GAMMA", b"delta\tx", b"e", b"Zeta,", b"\n", b"  "]
+        rng = __import__("random").Random(3)
+        (self.project / "input.txt").write_bytes(b" ".join(rng.choice(words) for _ in range(400_000)))
+        for words_ in (("init", "-q", "-b", "main"), ("config", "user.name", "Test"),
+                       ("config", "user.email", "test@example.com"), ("add", "."), ("commit", "-qm", "start")):
+            optimize.git(self.project, *words_)
+
+    def round(self, change):
+        """One round in which `change(copy)` stands in for the agent. Returns what was printed and logged."""
+        def agent(name, model, prompt, copy, run, home, api_url):
+            change(copy)
+            return "Done."
+        logged = []
+        with mock.patch.object(optimize, "ask_agent", agent), mock.patch.object(optimize, "VERIFY_BUDGET", 6), \
+                mock.patch("builtins.print") as printed:
+            optimize.optimize(self.project, "stats", None, None, None, "claude", None, 1, self.work, logged.append)
+        return "\n".join([*map(str, logged), *(str(c.args[0]) for c in printed.call_args_list)])
+
+    def write_job(self, copy, main):
+        """What an agent taking path A writes: the job, a bridge to the original, the decision,
+        and the program changed to call the generated module."""
+        folder = copy / "optimized/text_stats"
+        folder.mkdir(parents=True)
+        (folder / "job.json").write_text(json.dumps(JOB))
+        original = STATS[:STATS.index("fn main()")].replace("use std::fs;", "use super::common::Answer;")
+        (folder / "original.rs").write_text(original + "pub fn original(input: &[u8], answer: &mut Answer) {\n"
+                                            "    let (l, w, lower) = stats(input);\n"
+                                            "    answer.lines = l; answer.words = w; answer.lower = lower;\n}\n")
+        decide(copy, name="text_stats")
+        (copy / "src/fast.rs").write_text("// The agent's copy; Bitloom replaces it with its own run's result.\n")
+        (copy / "src/main.rs").write_text(main)
+
+    def test_engine_result_is_kept_with_evidence(self):
+        main = "mod fast;\n" + STATS.replace("REPEAT", "20")
+        main = main[:main.index("fn stats")] + FAST_STATS + main[main.index("\nfn main()"):]
+        said = self.round(lambda copy: self.write_job(copy, main))
+        self.assertIn("faster", said)
+        self.assertIn("Engine bytes", said)
+        branch = optimize.git(self.project, "branch", "--list", "bitloom/*").strip(" *")
+        evidence = json.loads(optimize.git(self.project, "show", f"{branch}:optimized/text_stats/evidence.json"))
+        self.assertFalse(evidence["report"]["keep_original"])
+        self.assertEqual(evidence["report"]["versions_tried"], 6)
+        generated = optimize.git(self.project, "show", f"{branch}:src/fast.rs")
+        self.assertIn("Generated by Bitloom", generated)  # Bitloom's file, not the agent's
+        self.assertIn("Engine bytes", optimize.git(self.project, "log", "-1", "--format=%B", branch))
+
+    def test_hand_edit_with_token_engine_use_is_refused(self):
+        # Faster by running the slow code once instead of twenty times, while calling the
+        # generated module on a few bytes only for show.
+        main = "mod fast;\n" + STATS.replace("REPEAT", "1").replace(
+            "fn main() {", "fn main() {\n    let _ = fast::scan(b\"x\", &mut [0u8], &mut fast::State::default());")
+        said = self.round(lambda copy: self.write_job(copy, main))
+        self.assertIn("not clearly faster than its plainest version", said)
+        self.assertEqual(optimize.git(self.project, "branch", "--list", "bitloom/*"), "")
+
+    def test_links_cannot_redirect_bitloom_s_own_writes(self):
+        outside = self.work.parent / "outside"
+        outside.mkdir()
+        (outside / "evidence.json").write_text("untouched")
+        main = "mod fast;\n" + STATS.replace("REPEAT", "20")
+
+        def linked(copy):
+            self.write_job(copy, main)
+            (copy / "optimized/text_stats/evidence.json").symlink_to(outside / "evidence.json")
+        said = self.round(linked)
+        self.assertIn("symbolic link", said)
+        self.assertEqual((outside / "evidence.json").read_text(), "untouched")
+        for target in ("src/fast.rs", "optimized"):
+            self.assertFalse(optimize.plain_path(outside / "x", self.work), target)
+
+    def test_hand_rewrite_without_engine_job_is_refused(self):
+        def hand(copy):
+            (copy / "src/main.rs").write_text(STATS.replace("REPEAT", "1"))
+            decide(copy, name="text_stats")
+        said = self.round(hand)
+        self.assertIn("no engine job was run", said)
+        self.assertEqual(optimize.git(self.project, "branch", "--list", "bitloom/*"), "")
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
   "name": "bytes",
   "version": "1.0.0",
   "description": "Counts bytes that belong to sets, counts runs of such bytes, and replaces bytes by a table, all in one pass over a byte buffer.",
-  "languages": ["rust", "cpp"],
+  "languages": ["rust", "c", "cpp"],
   "operations": ["byte_count", "run_count", "byte_map"],
   "input_types": ["byte_buffer"],
   "output_types": ["count", "counts", "byte_buffer"],

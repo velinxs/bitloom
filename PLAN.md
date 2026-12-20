@@ -29,7 +29,7 @@ This section replaces the plan below where they differ. No neural networks or le
 4. A recipe stays language-free. `emit(recipe, language)` turns it into Rust or C++. The `bytes` engine gets a C++ generator that shares its vector plan with the Rust one; the judge links C++ versions into its harness through C functions.
 5. A job may list several engines. Each searches with the same budget against the same original; the winners race on held-out data, and the original stays unless beaten by 2%.
 6. Recipes that won are kept apart from CPU-specific results and are tried again first on other machines, still judged.
-7. The skill and `optimize` make the agent check engines first and record path A, B or C with reasons.
+7. The skill and `optimize` make the agent check engines first and record path A or B with reasons. (Path C, a hand-written rewrite, was removed on review: every accepted change now comes from an engine, and `optimize` checks that itself.)
 8. Tests for each part, a new engine made from the template, and a contest between two engines.
 
 ### Results
@@ -55,7 +55,16 @@ This section replaces the plan below where they differ. No neural networks or le
 
 ### Limits
 
-- `patterns` writes Rust only. C++ for it is the next step for C and C++ projects.
+- Both built-in engines now write Rust, C and C++ (December 20, later). Patterns in C: 0.61
+  GB/s for the ordinary version, 16.9 GB/s for the one found; in C++ 0.62 and 14.4. Bytes in
+  C: 0.42 for the original C++ code, 11.4 for the version found. All headers were used from
+  real C and C++ programs built with every warning as an error, with the expected answers.
+- `optimize` no longer accepts hand-written rewrites. It runs every engine job again itself, in
+  the sandbox with an empty cache, writes the result in place of the agent's copy with an
+  evidence file, and requires the program to be clearly faster with the engine's choice than
+  with the engine's plainest version. Limit: engine code runs in the same Python process as
+  the judge, so an engine written to cheat could still fake a result; the sandbox limits what
+  it can reach, not what it can claim.
 - Engines compete only when the job lists them, each with its own bridge to the original.
   Their winners are compared through each one's speed-up over the original in its own test
   program, timed in turns, since their answer types differ.

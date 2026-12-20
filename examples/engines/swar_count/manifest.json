@@ -4,6 +4,7 @@
   "description": "Counts the bytes of a buffer that belong to a small set, eight bytes at a time inside ordinary 64-bit numbers. Made from the template as an example of a project-local engine.",
   "languages": [
     "rust",
+    "c",
     "cpp"
   ],
   "operations": [

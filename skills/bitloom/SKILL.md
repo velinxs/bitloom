@@ -46,18 +46,30 @@ Read what the function computes, not what it is called. Then, before rewriting a
    semantic, data, hardware and correctness rules, which exclude, and ranks the rest by
    performance potential. It gives a reason for each engine and a suggested path.
 4. Choose a path and write `optimized/NAME/decision.json`:
-   `{"function": "...", "path": "A", "engines_considered": ["bytes", "patterns"], "reason": "..."}`
+   `{"function": "...", "path": "A", "engines_considered": ["bytes", "patterns"], "reason": "..."}`.
+   Paths are A or B; anything else is refused.
 
 | Path | When | What to do |
 |---|---|---|
 | A | An engine fits | Write a job for it (section 3). If several fit, list them all so they compete |
-| B | None fits, and this kind of problem will come up again | `python3 -m bitloom new-engine NAME`, then section "A new engine" |
-| C | None fits, or the fix is plainly an algorithm, a data structure or a library | Rewrite directly, and compare old and new on many inputs |
+| B | None fits | `python3 -m bitloom new-engine NAME`, then section "A new engine" |
+| none | Nothing is worth it, or the time is not in this code | Change nothing, and say why |
 
-The selector checks fit, not wisdom. Still say no to an engine when the fix is a better
-algorithm, a hash map, less copying, or a well-known package; when the code waits on disk or
-network; or when bending the function to fit would change what it does. If part of a
-function fits, split it and give only that part to the engine.
+**Every speed-up comes from an engine.** Do not rewrite the slow function by hand, even when
+you know a better algorithm: put that algorithm in an engine as a strategy, next to the
+plain way and other ideas, and let the judge measure them all. That is what makes the result
+reusable and measured on this processor rather than guessed. When an existing engine is
+close but lacks your idea, add the idea to it as a strategy, or make a new engine.
+
+`bitloom optimize` enforces this. It runs each job again itself, in the sandbox with an
+empty cache, writes the generated file to the job's `"integrate"` place, keeps the report
+in `optimized/NAME/evidence.json`, and then builds the program with the engine's plainest
+version in that place. A change stays only if the search beat the original and the program
+is clearly faster with the engine's choice than with its plainest version. So the rest of
+your change must only connect the generated code: call it, pass it buffers, keep a test.
+
+Do not pick an engine when the problem does not fit it; bending a function to fit would
+change what it does. If part of a function fits, split it and give only that part to the engine.
 
 `~/.cache/bitloom/history.jsonl` records what worked for earlier jobs, if the file is
 there. When `XDG_CACHE_HOME` is an absolute path, the file is `$XDG_CACHE_HOME/bitloom/history.jsonl`.
@@ -79,7 +91,10 @@ Put these beside each other in a folder. All paths are relative to the job file.
   "examples": []
 }
 ```
-`language` is `rust` or `cpp`, the language of the file to produce; leave it out for Rust.
+`language` is `rust`, `c` or `cpp`, the language of the file to produce; leave it out for Rust.
+Inside `bitloom optimize`, the job also needs `"sample"`, typical input (a path relative to
+the job), and `"integrate"`, the project file the generated code goes into (relative to the
+top of the project).
 An engine that does not list that language in its manifest cannot be used for it.
 
 Several engines compete when the job lists them instead of `engine`, each with its own
@@ -154,11 +169,16 @@ covers a byte applies. `add` wraps inside one byte. `become` replaces the byte.
 
 Keep the project in its own language. Translating working code adds mistakes, not speed.
 
-An engine that lists `cpp` writes C++ itself: set `"language": "cpp"` and `--out fast.hpp`.
-The judge compiles every C++ version, links it into its test program, and compares it with
-the original as it does Rust versions. The result is a header with everything in namespace
-`bitloom_JOBNAME`, using vector instructions only after checking the processor while running.
-C code can call it through a small C++ file with `extern "C"` functions.
+Both built-in engines write C and C++ themselves: set `"language": "c"` or `"cpp"` and
+`--out fast.h`. The judge compiles every version at -O3, as it does the original code,
+links it into its test program, and compares it with the original as it does Rust versions.
+The result is a header: in C++ everything sits in namespace `bitloom_JOBNAME`, in C every
+name starts with `bitloom_JOBNAME_`. Vector instructions are used only after checking the
+processor while running.
+- `bytes`: `State` and `scan(input, [output,] n, &state)`. In C, start a state with `= {0}`.
+- `patterns`: `scan(input, n, context, report)` calls `report(context, offset, signature)`
+  for every match, in no particular order; names are in `SIGNATURES[signature].name`.
+  For a stream, carry the last `LONGEST - 1` bytes into the next piece.
 
 1. Put the existing C or C++ function in `original.c` (or `.cpp`), copied unchanged, and name
    it in the job: `"native": ["original.c"]`. In C++, put `extern "C"` before the function.
@@ -172,8 +192,8 @@ C code can call it through a small C++ file with `extern "C"` functions.
    ```
 3. Include the generated header, call it, and keep the old function in a test.
 
-When only Rust-writing engines fit, the project would need `rustc` to build. Say so, and
-weigh it against a direct C or C++ rewrite. To use Rust anyway: beside the generated
+When only an engine that writes Rust fits, the project would need `rustc` to build. Say so,
+and consider adding C output to that engine instead. To use Rust anyway: beside the generated
 `fast.rs`, write `bridge.rs` with `mod fast;` and one `#[no_mangle] pub unsafe extern "C" fn`
 with the C function's name and arguments (a null pointer with length 0 is not a valid slice:
 return early), and build it with
@@ -186,8 +206,9 @@ a buffer, even when the answer would not change. Functions with special instruct
 
 ### A new engine
 
-Make one when no engine fits and the same kind of problem is likely to come up again in
-other code. Otherwise rewrite directly.
+Make one when no engine fits. Put each way of solving the problem you can think of in it as
+a strategy, including the better algorithm you would otherwise have written by hand. The
+search and the judge then decide, on this processor, which wins.
 
 1. `python3 -m bitloom new-engine NAME` copies `bitloom/engines/_template` to
    `optimized/engines/NAME`: a small working engine with `manifest.json`, `ENGINE.md`,
@@ -234,7 +255,7 @@ buffers can cost more than the work.
 
 ## Report
 
-Say which path you took and why, which engines were considered and what the selector said,
+Say which path you took and why (A or B), which engines were considered and what the selector said,
 the speeds of `original`, `best ordinary` and `best found` for each engine, which won a
 contest, and the whole program's time before and after. If `chosen_by_search` is false, say
 that ordinary code won. Versions are tested on many inputs, not proven correct.

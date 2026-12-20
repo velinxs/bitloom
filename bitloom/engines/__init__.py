@@ -38,6 +38,7 @@ class Engine:
     crates = {}            # Rust packages the generated code may use, as {name: version}
     entries = ["judged"]   # functions in each version to check; only the first is timed
     manifest = {"languages": ["rust"]}  # replaced by the engine's manifest.json when loaded
+    language = "rust"      # the language versions are written in; set from the job
 
     def __init__(self, settings, folder, levels):
         """settings comes from the job. folder is where the job file is. levels lists the
@@ -90,27 +91,29 @@ class Engine:
         """What this engine says it can do: its manifest."""
         return self.manifest
 
-    def cpp_version(self, recipe, tag):
-        """For engines that list cpp among their languages: C++ for one version, to be judged.
+    def native_version(self, recipe, tag, language):
+        """For engines that list c or cpp among their languages: one version in that
+        language, to be judged. Returns (C or C++ source, Rust).
 
-        Returns (C++ source, Rust). The C++ must define extern "C" functions whose names
-        start with `tag`. The Rust is put in place of version(recipe): it declares those
-        functions and defines every function in `entries` by calling them.
+        The source must offer C functions (extern "C" in C++) whose names start with `tag`,
+        and keep everything else out of other versions' way: static, or in a namespace.
+        The Rust is put in place of version(recipe): it declares those functions and
+        defines every function in `entries` by calling them.
         """
-        raise JobError(f"the engine {self.manifest.get('name')} cannot write C++")
+        raise JobError(f"the engine {self.manifest.get('name')} cannot write {language}")
 
-    def cpp_module(self, recipe, notes, name):
-        """For engines that list cpp among their languages: the finished C++ header, with
-        everything in namespace `name`."""
-        raise JobError(f"the engine {self.manifest.get('name')} cannot write C++")
+    def native_module(self, recipe, notes, name, language):
+        """For engines that list c or cpp: the finished header. In C++ everything is in
+        namespace `name`; in C every name starts with `name`_."""
+        raise JobError(f"the engine {self.manifest.get('name')} cannot write {language}")
 
     def emit(self, recipe, language, notes=(), name="bitloom"):
-        """The finished file for an application, in "rust" or "cpp". C++ goes in namespace `name`."""
+        """The finished file for an application, in "rust", "c" or "cpp"."""
         if language not in self.manifest["languages"]:
             raise JobError(f"the engine {self.manifest.get('name')} does not write {language}")
         if language == "rust":
             return self.module(recipe, list(notes))
-        return self.cpp_module(recipe, list(notes), name)
+        return self.native_module(recipe, list(notes), name, language)
 
 
 def find(name, folder):

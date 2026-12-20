@@ -37,15 +37,16 @@ class Machine:
             (self.source / "original.rs").write_text(job.original)
         self.native = []  # compiled C and C++ that is linked into every build
         for i, file in enumerate(job.native):
-            self.native.append(self.compile(file.resolve(), f"native{i}.o", JobError, "-O2"))
+            self.native.append(self.compile(file.resolve(), f"native{i}.o", JobError))
         self.link(self.native)
 
     def compile(self, file, name, error, level="-O3"):
-        """Compile one C or C++ file into an object file here, and return its path. C++
-        versions get -O3, like the Rust ones, which Cargo's release setting builds at that level."""
+        """Compile one C or C++ file into an object file here, and return its path. The
+        original code and every version get -O3, as Cargo's release setting gives the Rust
+        ones, so that no side is favoured by its compiler settings."""
         target = self.directory / name
         cpp = file.suffix != ".c"
-        command = ["c++" if cpp else "cc", level, "-fPIC", *(["-std=c++17"] if cpp else []), "-c", file, "-o", target]
+        command = ["c++" if cpp else "cc", level, "-fPIC", "-std=c++17" if cpp else "-std=c11", "-c", file, "-o", target]
         done = subprocess.run(command, capture_output=True, text=True)
         if done.returncode:
             raise error(f"{file.name} did not compile:\n{done.stderr[-3000:]}")
@@ -75,11 +76,12 @@ class Machine:
             if recipe is ORIGINAL:
                 timed.append("original::original")
                 continue
-            if self.job.language == "cpp":
-                # The C++ is compiled apart and linked in; the Rust beside it only calls it.
-                source, rust = engine.cpp_version(recipe, f"bitloom_v{i}")
-                (self.directory / f"v{i}.cpp").write_text(source)
-                objects.append(self.compile(self.directory / f"v{i}.cpp", f"v{i}.o", RuntimeError))
+            if self.job.language in ("c", "cpp"):
+                # The C or C++ is compiled apart and linked in; the Rust beside it only calls it.
+                source, rust = engine.native_version(recipe, f"bitloom_v{i}", self.job.language)
+                file = self.directory / f"v{i}.{self.job.language}"
+                file.write_text(source)
+                objects.append(self.compile(file, f"v{i}.o", RuntimeError))
             else:
                 rust = engine.version(recipe)
             (self.source / f"v{i}.rs").write_text("use super::common::*;\n" + rust)

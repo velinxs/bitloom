@@ -3,7 +3,7 @@
 A job names one engine with "engine" and "settings", or several with "engines": a list of
 {"engine", "settings", "original"}. Several engines compete with equal budgets against the
 same behaviour, each through its own small bridge file to the same original code.
-"language" is "rust" (the default) or "cpp", the language of the code to produce.
+"language" is "rust" (the default), "c" or "cpp", the language of the code to produce.
 """
 
 from dataclasses import dataclass
@@ -14,7 +14,9 @@ import re
 from .engines import Engine, JobError, find
 
 FIELDS = {"name", "request", "assumptions"}
-OPTIONAL = {"engine", "settings", "engines", "examples", "original", "native", "language"}
+# sample and integrate are read by `bitloom optimize`: the typical input, and the project
+# file the generated code goes into.
+OPTIONAL = {"engine", "settings", "engines", "examples", "original", "native", "language", "sample", "integrate"}
 
 
 @dataclass
@@ -74,6 +76,7 @@ def load_one(path, data, levels):
     kind, custom = find(data["engine"], path.parent)
     if language not in kind.manifest["languages"]:
         raise JobError(f"the engine {data['engine']} writes {', '.join(kind.manifest['languages'])}, not {language}")
+    kind.language = language  # read by engines whose ordinary versions differ between languages
     engine = kind(data["settings"], path.parent, levels)
     files = [path, *engine.files, *([custom] if custom else [])]
     original = None

@@ -93,9 +93,8 @@ def assess(manifest, spec, here):
             notes.append("hardware: no vector instructions here, only its plain versions apply")
         else:
             failed.append("hardware: needs vector instructions this processor lacks")
-    # Correctness: the language the result must be in. C can call C++ through C functions.
-    language = "cpp" if spec["language"] == "c" else spec["language"]
-    if language not in manifest["languages"]:
+    # Correctness: the language the result must be in.
+    if spec["language"] not in manifest["languages"]:
         failed.append(f"correctness: does not write {spec['language']} (writes {', '.join(manifest['languages'])})")
     # Performance: a ranking only.
     small = spec["typical_input_bytes"] < manifest["min_useful_input_bytes"]
@@ -109,8 +108,9 @@ def assess(manifest, spec, here):
 def select(spec, folders=(), here=None):
     """Assess every engine for one function. Returns a report as a dict, best engines first.
 
-    path is "A" when an existing engine fits, otherwise "B or C": make a reusable engine
-    from the template, or rewrite the function directly. The report says which and why.
+    path is "A" when an existing engine fits, otherwise "B": make an engine from the template,
+    with the agent's ideas as its strategies, or leave the function as it is. Hand-written
+    rewrites are not a path. The report says which and why.
     """
     here = here or machine()
     found, problems = discover(folders)
@@ -130,8 +130,8 @@ def select(spec, folders=(), here=None):
         why = (f"{fits[0]} fits" if len(fits) == 1 else
                f"{len(fits)} engines fit ({', '.join(fits)}): let them compete with equal budgets")
     else:
-        path, why = "B or C", ("no engine fits. Make a reusable engine from the template if this kind of "
-                               "problem will come up again (B), otherwise rewrite the function directly (C)")
+        path, why = "B", ("no engine fits. Make one from the template (bitloom new-engine), with your ideas as its "
+                          "strategies, or leave the function as it is")
     # A word that no engine uses is probably a different word for one that some engine does:
     # it would exclude engines without anyone noticing, so it is reported with the known words.
     unknown = {}

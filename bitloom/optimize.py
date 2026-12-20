@@ -26,6 +26,7 @@ from .sandbox import wrapper
 PACKAGE = Path(__file__).resolve().parents[1]
 LEAST_SHARE = 0.10  # functions using less time than this are not worth the risk of a change
 FASTER = 0.98       # a change must cut the time to this share or less
+VERIFY_BUDGET = 48  # versions each engine may try when Bitloom runs the agent's jobs again
 # Takes the place of Claude Code's own, much longer instructions, which are sent again at every step.
 SYSTEM_PROMPT = ("You make programs faster without changing what they do. You work alone, through the given tools, in a "
                  "copy of a project. Measure instead of guessing. Read only the code you need. Change as little as "
@@ -52,15 +53,27 @@ The project's functions with most time of their own, counting the library functi
 Work on the function with most time of its own that can be made faster. One function is
 enough: the program is measured again after you finish, and you are asked again if it helped.
 {notes}
-Check engines before rewriting anything, as the skill's section 2 describes:
+Every speed-up must come from an engine, as the skill's section 2 describes. You do not
+rewrite the slow function by hand: you describe the problem to an engine, and the engine
+writes and the judge picks the code. A better algorithm you know becomes a strategy inside
+an engine, where it competes with the others.
 1. Run `python3 -m bitloom engines` and read the ENGINE.md of any that might fit.
 2. Describe the function in `optimized/NAME/function.json` and run
    `python3 -m bitloom select optimized/NAME/function.json`.
-3. Take path A (an engine fits: use it, and let several compete), B (make a reusable engine
-   with `python3 -m bitloom new-engine`, which goes in optimized/engines/) or C (rewrite the
-   function directly), and write `optimized/NAME/decision.json`:
+3. Take path A (an engine fits: use it, and let several compete) or B (none fits: make one
+   with `python3 -m bitloom new-engine NAME`, which goes in optimized/engines/, and put your
+   ideas in it as strategies). If neither is worth it, change nothing and say why.
+4. Write the job in `optimized/NAME/job.json`, with two more fields: "sample", typical input
+   (a path relative to the job, or in {folder}), and "integrate", the project file the
+   generated code goes into, relative to the top of this copy. Run `bitloom check` and
+   `bitloom build`, put the generated file there, and change the program to call it.
+5. Write `optimized/NAME/decision.json`:
    {{"function": "...", "path": "A", "engines_considered": ["..."], "reason": "..."}}
-   A change without this file is thrown away.
+
+After you finish, Bitloom runs each job again itself and writes the generated file to its
+"integrate" place, replacing yours. It also times the program with the engine's plainest
+version there instead. A change is kept only if the job's search beat the original and
+the program is clearly faster with the engine's choice than with its plainest version.
 
 Rules:
 - Run Bitloom as `python3 -m bitloom`, from here. Put each job in `optimized/NAME/` and keep it there.
@@ -217,6 +230,128 @@ def tampered(copy, settings):
                if Path(place) != copy and ".git" not in Path(place).relative_to(copy).parts)
 
 
+def changed(copy, base):
+    """The files the agent added or changed since `base`, staged in the copy."""
+    return git(copy, "diff", "--cached", "--name-only", base).splitlines()
+
+
+def engine_jobs(copy, base):
+    """The engine jobs the agent wrote or changed: optimized/NAME/job.json, not inside an engine."""
+    return [name for name in changed(copy, base) if Path(name).name == "job.json" and Path(name).parts[0] == "optimized"
+            and "engines" not in Path(name).parts]
+
+
+def inside(path, places):
+    """Whether `path`, made absolute, is one of `places` or below one of them."""
+    return any(Path(os.path.abspath(path)).is_relative_to(place) for place in places)
+
+
+def plain_path(path, top):
+    """Whether `path` lies inside `top` with no symbolic link anywhere on the way, so that
+    reading or writing it outside the sandbox cannot be sent elsewhere by the agent."""
+    absolute = Path(os.path.abspath(path))
+    return absolute.is_relative_to(Path(os.path.realpath(top))) and os.path.realpath(absolute) == str(absolute)
+
+
+def write_plain(path, data):
+    """Write bytes to a file, refusing to follow a symbolic link at the last step. Callers
+    check the folders on the way with plain_path() first."""
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(handle, "wb") as file:
+        file.write(data)
+
+
+def verify_engines(copy, run, work, log, budget=None):
+    """Run every engine job the agent wrote, again, in the sandbox and with a fresh cache, so
+    that nothing the agent left behind is reused. Each job's search must beat the original.
+    Bitloom's own result is written to the job's "integrate" place, replacing the agent's
+    file, and its report to optimized/NAME/evidence.json.
+
+    Returns (list of (job file, integrate path, summary), None) or (None, reason to refuse).
+    """
+    found, budget = [], budget or VERIFY_BUDGET
+    for name in engine_jobs(copy, git(copy, "rev-parse", "HEAD")):
+        job_file = copy / name
+        if not plain_path(job_file, copy):
+            return None, f"{name}: refusing a job reached through a symbolic link"
+        try:
+            data = json.loads(job_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            return None, f"{name} is not valid JSON: {exc}"
+        target, sample = data.get("integrate"), data.get("sample")
+        if not (isinstance(target, str) and isinstance(sample, str)):
+            return None, f'{name} needs "integrate", the project file to write, and "sample", typical input'
+        target_path = copy / target
+        if (Path(target).is_absolute() or not plain_path(target_path, copy)
+                or Path(target).parts[0] in ("optimized", ".git")):
+            return None, f"{name}: integrate must be a project file inside the copy, outside optimized/, not a link"
+        sample_path = Path(os.path.abspath(job_file.parent / sample))
+        if not inside(sample_path, [copy, run.folder]) or not sample_path.exists():
+            return None, f"{name}: the sample must exist inside the project"
+        fresh = work / f"verify{len(found)}"
+        (fresh / "home").mkdir(parents=True)
+        inside_sandbox = wrapper(copy, fresh / "home", [run.folder], PACKAGE)
+        done = subprocess.run([*inside_sandbox, "python3", "-m", "bitloom", "build", str(job_file), "--sample",
+                               str(sample_path), "--out", str(target_path), "--budget", str(budget), "--cache",
+                               str(fresh / "home" / "cache")], capture_output=True, text=True, timeout=3600)
+        if done.returncode:
+            return None, f"Bitloom's own run of {name} failed:\n{(done.stdout + done.stderr)[-1500:]}"
+        try:
+            report = json.loads(done.stdout)
+        except ValueError:
+            return None, f"Bitloom's own run of {name} gave no report"
+        if report["keep_original"]:
+            return None, f"in Bitloom's own run of {name}, no engine version beat the original code"
+        evidence = job_file.parent / "evidence.json"
+        if not plain_path(evidence, copy):
+            return None, f"{name}: refusing to write evidence through a symbolic link"
+        write_plain(evidence, (json.dumps({"job": name, "written_to": target, "budget": budget, "report": report},
+                                          indent=2) + "\n").encode())
+        engine = report.get("engine")
+        detail = report["engines"][engine] if "engines" in report else report
+        speeds = ", ".join(f"{k} {v} GB/s" for k, v in detail["gigabytes_per_second"].items())
+        summary = (f"Engine {engine} ({detail['versions_tried']} versions searched beside {detail['baselines']} "
+                   f"baselines) chose {detail['chosen']}: {speeds}")
+        log(f"{name}: {summary}")
+        found.append((job_file, target, summary, engine if "engines" in report else None))
+    if not found:
+        return None, "no engine job was run: every change must come from an engine (optimized/NAME/job.json)"
+    return found, None
+
+
+def attribution(project, copy, after, expected, jobs, work, check_memory=False):
+    """Check that the engines, not other edits, made the program faster. Builds the program
+    with each job's engine writing its plainest version into the same place, and compares it
+    with the program as changed. Returns None, or the reason the gain is not the engines'."""
+    run, kept = project.run, {}
+    try:
+        for job_file, target, _, engine in jobs:
+            if not plain_path(copy / target, copy):
+                return f"{target} became a symbolic link"
+            kept[target] = (copy / target).read_bytes()
+            plain = wrapper(copy, work / "verify0" / "home", [run.folder], PACKAGE)
+            done = subprocess.run([*plain, "python3", "-m", "bitloom", "emit", str(job_file), "--out", str(copy / target),
+                                   *(["--engine", engine] if engine else [])], capture_output=True, text=True)
+            if done.returncode:
+                return f"the engine's plainest version could not be written:\n{done.stderr[-1000:]}"
+        place = work / "plain"
+        try:
+            project.build(copy, place)
+        except JobError as exc:
+            return f"the program does not build with the engine's plainest version: {exc}"
+        if run.once(project.program(place))[1:] != expected:
+            return "the program's output changes with the engine's plainest version"
+        plain_time, engine_time, won = compare(run, project.program(place), project.program(after))
+        if engine_time > plain_time * FASTER or won < 0.75:
+            return (f"the engine's choice is not clearly faster than its plainest version in the program: "
+                    f"{plain_time * 1000:.0f} ms with the plainest, {engine_time * 1000:.0f} ms with the choice")
+        return None
+    finally:
+        for target, content in kept.items():
+            if plain_path(copy / target, copy):  # the build could have swapped in a link
+                write_plain(copy / target, content)
+
+
 def decision(copy, base):
     """The agent's record of which path it took, from the decision.json files it added or
     changed since `base`. Returns (summary text, None) or (None, reason it is missing or wrong)."""
@@ -230,8 +365,8 @@ def decision(copy, base):
             record = json.loads((copy / name).read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             return None, f"{name} is not valid JSON: {exc}"
-        if not isinstance(record, dict) or record.get("path") not in ("A", "B", "C") or not record.get("reason"):
-            return None, f"{name} needs a path of A, B or C and a reason"
+        if not isinstance(record, dict) or record.get("path") not in ("A", "B") or not record.get("reason"):
+            return None, f"{name} needs a path of A or B, and a reason. Hand-written rewrites are not accepted"
         considered = ", ".join(map(str, record.get("engines_considered") or [])) or "none"
         lines.append(f"Path {record['path']} for {record.get('function', '?')} (engines considered: {considered}): "
                      f"{record['reason']}")
@@ -351,7 +486,7 @@ def optimize(folder, command, stdin, build, test, agent, model, rounds, work, lo
         git(copy, "reset", "--quiet", "--soft", base)  # in case the agent committed anyway
         git(copy, "add", "--all")
         # The agent's notes about its choice do not count as a change to the program.
-        notes_only = {"decision.json", "function.json"}
+        notes_only = {"decision.json", "function.json", "evidence.json"}
         if all(Path(name).parts[0] == "optimized" and Path(name).name in notes_only
                for name in git(copy, "diff", "--cached", "--name-only").splitlines()):
             stopped = "the agent found nothing worth changing"
@@ -364,11 +499,21 @@ def optimize(folder, command, stdin, build, test, agent, model, rounds, work, lo
             stopped = f"the last change was thrown away because {missing}"
             break
         log(chosen_path)
+        log("Running the agent's engine jobs again, in the sandbox, with a fresh cache")
+        jobs, missing = verify_engines(copy, run, work / f"round{number}", log)
+        if missing:
+            stopped = f"the last change was thrown away because {missing}"
+            break
+        git(copy, "add", "--all")  # Bitloom's own generated files and evidence
         log("Checking the change: output, tests, then speed")
         reason, times = judge_change(project, copy, before, work / f"version{number}", expected, base, check_memory)
+        if not reason:
+            log("Checking that the engines made the difference: the program with their plainest versions")
+            reason = attribution(project, copy, work / f"version{number}", expected, jobs, work / f"round{number}")
         if reason:
             stopped = f"the last change was thrown away because {reason}"
             break
+        chosen_path += "\n" + "\n".join(summary for _, _, summary, _ in jobs)
         result = f"{times[0] * 1000:.1f} ms before, {times[1] * 1000:.1f} ms after"
         git(copy, "commit", "--quiet", "--no-verify", "-m",
             f"Speed up {Path(run.program).name}: {times[0] / times[1]:.1f}x faster\n\n{result}, for: {command}\n\n"

@@ -1,9 +1,12 @@
-"""Writes the bytes engine's recipes as C++17.
+"""Writes the bytes engine's recipes as C11 or C++17.
 
 The result is the same scan as the Rust writer's, strategy for strategy: one loop, separate
 loops, tables, or vector instructions with the same plan (vector.py). Vector versions are
 compiled for their instructions with a target attribute and chosen while running, so the
 program still runs, more slowly, on processors without them.
+
+The code is the same in both languages. C++ puts it in a namespace. C has none, so every
+name starts with a prefix instead, and State has no built-in zero: start it with = {0}.
 """
 
 from bitloom.engines import WIDTH
@@ -31,17 +34,19 @@ def test(members):
 
 
 class Writer:
-    """C++ for one engine's settings. self.e is the engine: its outputs, sets and table."""
+    """C or C++ for one engine's settings. self.e is the engine: its outputs, sets and table.
+    self.p starts every name in C, and is empty in C++."""
 
-    def __init__(self, engine):
-        self.e = engine
+    def __init__(self, engine, language="cpp", prefix=""):
+        self.e, self.c, self.p = engine, language == "c", prefix
 
     def params(self):
         """The scan functions' parameters: the input, the output if there is a map, the length, the state."""
-        return "const uint8_t* input, " + ("uint8_t* output, " if self.e.map else "") + "size_t n, State* state"
+        return "const uint8_t* input, " + ("uint8_t* output, " if self.e.map else "") + f"size_t n, {self.p}State* state"
 
     def call(self, name, start=""):
         """A call of one of the scan functions, from byte `start` on."""
+        name = self.p + name
         if start:
             out = f"output + {start}, " if self.e.map else ""
             return f"{name}(input + {start}, {out}n - {start}, state);"
@@ -49,27 +54,28 @@ class Writer:
 
     def shared(self):
         """State, the test for each output, and the plain loop."""
-        lines = ["// Running totals. Pass the same State to every call for one stream.", "struct State {"]
-        lines += [f"    uint64_t {n} = 0;" for n, _, _ in self.e.counted]
-        lines += [f"    bool {n}_open = false;  // the last byte seen was inside a run"
+        p, zero = self.p, "" if self.c else " = 0"
+        lines = ["// Running totals. Pass the same State to every call for one stream.", "typedef struct {"]
+        lines += [f"    uint64_t {n}{zero};" for n, _, _ in self.e.counted]
+        lines += [f"    bool {n}_open{'' if self.c else ' = false'};  // the last byte seen was inside a run"
                   for n, kind, _ in self.e.counted if kind == "runs"]
-        lines.append("};")
+        lines.append(f"}} {p}State;")
         for name, kind, members in self.e.counted:
-            lines.append(f"static inline bool f_{name}(uint8_t b) {{ return {test(members)}; }}")
+            lines.append(f"static inline bool {p}f_{name}(uint8_t b) {{ return {test(members)}; }}")
         if self.e.map:
             name, table = self.e.map
-            lines += [f"static const uint8_t NEW_{name}[256] = {{{', '.join(map(str, table))}}};",
-                      f"static inline uint8_t f_{name}(uint8_t b) {{ return NEW_{name}[b]; }}"]
+            lines += [f"static const uint8_t {p}NEW_{name}[256] = {{{', '.join(map(str, table))}}};",
+                      f"static inline uint8_t {p}f_{name}(uint8_t b) {{ return {p}NEW_{name}[b]; }}"]
         lines += ["// The obvious version: one byte at a time.",
-                  f"static inline void one_by_one({self.params()}) {{", "    State s = *state;",
+                  f"static inline void {p}one_by_one({self.params()}) {{", f"    {p}State s = *state;",
                   "    for (size_t i = 0; i < n; i++) {", "        uint8_t b = input[i];"]
         if self.e.map:
-            lines.append(f"        output[i] = f_{self.e.map[0]}(b);")
+            lines.append(f"        output[i] = {p}f_{self.e.map[0]}(b);")
         for n, kind, _ in self.e.counted:
             if kind == "count":
-                lines.append(f"        s.{n} += f_{n}(b);")
+                lines.append(f"        s.{n} += {p}f_{n}(b);")
             else:
-                lines += [f"        bool now_{n} = f_{n}(b);", f"        s.{n} += now_{n} && !s.{n}_open;",
+                lines += [f"        bool now_{n} = {p}f_{n}(b);", f"        s.{n} += now_{n} && !s.{n}_open;",
                           f"        s.{n}_open = now_{n};"]
         return "\n".join([*lines, "    }", "    *state = s;", "}"])
 
@@ -104,27 +110,29 @@ class Writer:
     def body(self, recipe):
         """The inside of one version's scan function."""
         loop = recipe["loop"]
+        p = self.p
         if loop == "plain":
             return [self.call("one_by_one")]
-        lines = ["State s = *state;"]
+        lines = [f"{p}State s = *state;"]
         if loop == "separate":
             if self.e.map:
-                lines.append(f"for (size_t i = 0; i < n; i++) output[i] = f_{self.e.map[0]}(input[i]);")
+                lines.append(f"for (size_t i = 0; i < n; i++) output[i] = {p}f_{self.e.map[0]}(input[i]);")
             for n, kind, _ in self.e.counted:
+                f = f"{p}f_{n}"
                 if kind == "count":
-                    lines.append(f"for (size_t i = 0; i < n; i++) s.{n} += f_{n}(input[i]);")
+                    lines.append(f"for (size_t i = 0; i < n; i++) s.{n} += {f}(input[i]);")
                     continue
                 # Compare each byte with its neighbour. The first one uses the saved state.
-                lines += ["if (n > 0) {", f"    s.{n} += f_{n}(input[0]) && !s.{n}_open;",
-                          f"    for (size_t i = 1; i < n; i++) s.{n} += !f_{n}(input[i - 1]) && f_{n}(input[i]);",
-                          f"    s.{n}_open = f_{n}(input[n - 1]);", "}"]
+                lines += ["if (n > 0) {", f"    s.{n} += {f}(input[0]) && !s.{n}_open;",
+                          f"    for (size_t i = 1; i < n; i++) s.{n} += !{f}(input[i - 1]) && {f}(input[i]);",
+                          f"    s.{n}_open = {f}(input[n - 1]);", "}"]
             return [*lines, "*state = s;"]
         if loop == "table":
             flags = [sum((b in members) << i for i, (_, _, members) in enumerate(self.e.counted)) for b in range(256)]
             lines += [f"static const uint8_t FLAGS[256] = {{{', '.join(map(str, flags))}}};",
                       "for (size_t i = 0; i < n; i++) {", "    uint8_t b = input[i];"]
             if self.e.map:
-                lines.append(f"    output[i] = NEW_{self.e.map[0]}[b];")
+                lines.append(f"    output[i] = {p}NEW_{self.e.map[0]}[b];")
             for i, (n, kind, _) in enumerate(self.e.counted):
                 lines.append(f"    uint8_t x_{n} = (FLAGS[b] >> {i}) & 1;")
                 lines += ([f"    s.{n} += x_{n};"] if kind == "count" else
@@ -144,46 +152,63 @@ class Writer:
         on processors without its instructions."""
         inside = ["    " + line for line in self.body(recipe)]
         level = recipe["level"]
+        p = self.p
         if level == "base":
-            return "\n".join([f"static inline void scan({self.params()}) {{", *inside, "}"])
+            return "\n".join([f"static inline void {p}scan({self.params()}) {{", *inside, "}"])
         check = " && ".join(f'__builtin_cpu_supports("{f}")' for f in CPU[level])
         return "\n".join([
             "#if defined(__x86_64__)", f'__attribute__((target("{TARGET[level]}")))',
-            f"static void kernel({self.params()}) {{", *inside, "}", "#endif",
+            f"static void {p}kernel({self.params()}) {{", *inside, "}", "#endif",
             "// The selected version, or the plain loop if this processor lacks the instructions.",
-            f"static inline void scan({self.params()}) {{", "#if defined(__x86_64__)",
+            f"static inline void {p}scan({self.params()}) {{", "#if defined(__x86_64__)",
             f"    if ({check}) {{ {self.call('kernel')} return; }}", "#endif",
             f"    {self.call('one_by_one')}", "}"])
 
+    def includes(self):
+        """The standard headers, in each language's spelling. C needs stdbool.h for bool."""
+        names = ["stdbool", "stddef", "stdint"] if self.c else ["cstddef", "cstdint"]
+        return [f"#include <{n}.h>" if self.c else f"#include <{n}>" for n in names] + [
+            "#if defined(__x86_64__)", "#include <immintrin.h>", "#endif"]
+
     def unit(self, recipe):
         """Everything one version needs, in the order a compiler wants it."""
-        return "\n".join(["#include <cstddef>", "#include <cstdint>", "#if defined(__x86_64__)",
-                          "#include <immintrin.h>", "#endif", self.shared(), self.final(recipe)])
+        return "\n".join([*self.includes(), self.shared(), self.final(recipe)])
 
     def version(self, recipe, tag):
-        """(C++ source, Rust glue) for one version, as the judge links them. The C++ keeps
-        everything in a namespace of its own and offers one C function, `tag`_scan."""
-        source = "\n".join([self.unit(recipe).replace(self.shared(), f"namespace {tag} {{\n{self.shared()}", 1),
-                            "}", f'extern "C" void {tag}_scan(const uint8_t* input, uint8_t* output, size_t n, '
-                            f"{tag}::State* state) {{",
-                            f"    {tag}::" + self.call("scan").replace("output, ", "output, " if self.e.map else ""),
-                            "}"])
-        # Every function is reached as tag::name from the C function.
-        source = source.replace(f"    {tag}::scan(", f"    {tag}::scan(", 1)
+        """(source, Rust glue) for one version, as the judge links them. The only function
+        other code can see is `tag`_scan. In C++ the rest is in namespace `tag`; in C it is
+        static, with names starting `tag`_i_."""
         rust = __import__(f"{__package__}.rust", fromlist=["Writer"]).Writer(self.e)
-        output = "output.as_mut_ptr()" if self.e.map else "std::ptr::null_mut()"
+        output = "output" if self.e.map else "NULL"
+        state = f"{tag}_i_State" if self.c else f"{tag}::State"
+        head = f"void {tag}_scan(const uint8_t* input, uint8_t* output, size_t n, {state}* state)"
+        if self.c:
+            inner = Writer(self.e, "c", f"{tag}_i_")
+            call = f"{tag}_i_scan(input, {output + ', ' if self.e.map else ''}n, state);"
+            source = "\n".join([inner.unit(recipe), f"{head} {{ (void)output; {call} }}"])
+        else:
+            call = f"{tag}::scan(input, {'output, ' if self.e.map else ''}n, state);"
+            unit = self.unit(recipe)
+            start = unit.index("// Running totals")
+            source = "\n".join([unit[:start], f"namespace {tag} {{", unit[start:], "}",
+                                 f'extern "C" {head} {{ (void)output; {call} }}'])
+        pointer = "output.as_mut_ptr()" if self.e.map else "std::ptr::null_mut()"
         glue = "\n".join([
             f'extern "C" {{ fn {tag}_scan(input: *const u8, output: *mut u8, n: usize, state: *mut State); }}',
             "pub " + rust.header("scan") + " {",
             *(["    assert_eq!(input.len(), output.len());"] if self.e.map else []),
-            f"    unsafe {{ {tag}_scan(input.as_ptr(), {output}, input.len(), state) }}", "}",
+            f"    unsafe {{ {tag}_scan(input.as_ptr(), {pointer}, input.len(), state) }}", "}",
             rust.judged("judged", "scan", False), rust.judged("judged_in_pieces", "scan", True)])
         return source, glue
 
     def module(self, recipe, notes, name):
-        """The finished C++ header for an application, in namespace `name`:
-        void scan(const uint8_t* input, [uint8_t* output,] size_t n, State* state)."""
+        """The finished header for an application. C++: namespace `name` with State and
+        scan(const uint8_t* input, [uint8_t* output,] size_t n, State* state). C: the same,
+        named name_State and name_scan; start a name_State with = {0}."""
+        top = [*(f"// {line}" for line in notes), "#pragma once"]
+        if self.c:
+            return "\n".join([*top, Writer(self.e, "c", f"{name}_").unit(recipe), ""])
         body = self.unit(recipe).replace("static inline ", "inline ").replace("static void kernel", "inline void kernel")
         start = body.index("// Running totals")
-        return "\n".join([*(f"// {line}" for line in notes), "#pragma once", body[:start].rstrip(),
-                          f"namespace {name} {{", body[start:], f"}}  // namespace {name}", ""])
+        return "\n".join([*top, body[:start].rstrip(), f"namespace {name} {{", body[start:],
+                          f"}}  // namespace {name}", ""])

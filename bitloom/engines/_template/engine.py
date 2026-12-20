@@ -85,8 +85,8 @@ class Engine(Base):
     def module(self, recipe, notes):
         return rust.module(self, recipe, notes)
 
-    def cpp_version(self, recipe, tag):
-        return cpp.version(self, recipe, tag)
+    def native_version(self, recipe, tag, language):
+        return cpp.version(self, recipe, tag, language)
 
-    def cpp_module(self, recipe, notes, name):
-        return cpp.module(self, recipe, notes, name)
+    def native_module(self, recipe, notes, name, language):
+        return cpp.module(self, recipe, notes, name, language)

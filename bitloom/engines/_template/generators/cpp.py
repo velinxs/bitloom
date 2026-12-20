@@ -1,4 +1,4 @@
-"""Writes the template engine's recipes as C++."""
+"""Writes the template engine's recipes as C and C++."""
 
 
 def table(engine):
@@ -6,7 +6,7 @@ def table(engine):
 
 
 def count(engine, recipe):
-    """C++ statements of a function body that return how many bytes of input[0..n) are in the set."""
+    """C and C++ statements of a function body that return how many bytes of input[0..n) are in the set."""
     kind = recipe["strategy"]
     if kind == "plain":
         test = " || ".join(f"b == {b}" for b in sorted(engine.members)) or "false"
@@ -24,21 +24,36 @@ def count(engine, recipe):
                     "for (; i < n; i++) total += IN_SET[input[i]];", "return total;"]
 
 
-def body(engine, recipe):
-    return "\n".join(["static inline uint64_t count(const uint8_t* input, size_t n) {",
+def body(engine, recipe, name="count"):
+    """The counting function, valid as C and as C++: static inline uint64_t name(input, n)."""
+    return "\n".join([f"static inline uint64_t {name}(const uint8_t* input, size_t n) {{",
                       *("    " + line for line in count(engine, recipe)), "}"])
 
 
-def version(engine, recipe, tag):
-    """(C++ source, Rust glue) for one version, as the judge links them."""
-    source = "\n".join(["#include <cstddef>", "#include <cstdint>", f"namespace {tag} {{", body(engine, recipe), "}",
-                        f'extern "C" uint64_t {tag}_count(const uint8_t* input, size_t n) {{ return {tag}::count(input, n); }}'])
+def includes(language):
+    """The standard headers the code needs, in each language's spelling."""
+    names = ("stddef", "stdint", "string")
+    return [f"#include <{n}.h>" if language == "c" else f"#include <c{n}>" for n in names]
+
+
+def version(engine, recipe, tag, language):
+    """(C or C++ source, Rust glue) for one version, as the judge links them. The only
+    function other code can see is `tag`_count; the rest is static, or in a namespace."""
+    if language == "c":
+        source = [*includes("c"), body(engine, recipe, f"{tag}_inner"),
+                  f"uint64_t {tag}_count(const uint8_t* input, size_t n) {{ return {tag}_inner(input, n); }}"]
+    else:
+        source = [*includes("cpp"), f"namespace {tag} {{", body(engine, recipe), "}",
+                  f'extern "C" uint64_t {tag}_count(const uint8_t* input, size_t n) {{ return {tag}::count(input, n); }}']
     glue = (f'extern "C" {{ fn {tag}_count(input: *const u8, n: usize) -> u64; }}\n'
             f"pub fn judged(input: &[u8], answer: &mut Answer) {{ answer.count = unsafe {{ {tag}_count(input.as_ptr(), input.len()) }}; }}")
-    return source, glue
+    return "\n".join(source), glue
 
 
-def module(engine, recipe, notes, name):
-    """The finished C++ header: name::count(const uint8_t* input, size_t n) returns the count."""
-    return "\n".join([*(f"// {line}" for line in notes), "#pragma once", "#include <cstddef>", "#include <cstdint>",
-                      f"namespace {name} {{", body(engine, recipe).replace("static inline", "inline"), "}", ""])
+def module(engine, recipe, notes, name, language):
+    """The finished header. C++: name::count(input, n). C: name_count(input, n). Both
+    return how many bytes of input[0..n) are in the set."""
+    top = [*(f"// {line}" for line in notes), "#pragma once", *includes(language)]
+    if language == "c":
+        return "\n".join([*top, body(engine, recipe, f"{name}_count"), ""])
+    return "\n".join([*top, f"namespace {name} {{", body(engine, recipe).replace("static inline", "inline"), "}", ""])

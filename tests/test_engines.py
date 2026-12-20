@@ -6,6 +6,7 @@ python -m unittest discover -s tests
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,8 @@ class RegistryTest(unittest.TestCase):
     def test_built_in_engines_are_found_from_manifests(self):
         found, problems = registry.discover()
         self.assertEqual((sorted(found), problems), (["bytes", "patterns"], []))
-        self.assertEqual(found["bytes"].manifest["languages"], ["rust", "cpp"])
+        for name in ("bytes", "patterns"):
+            self.assertEqual(found[name].manifest["languages"], ["rust", "c", "cpp"])
 
     def test_discovery_runs_no_engine_code(self):
         engine = new_engine("noisy", self.top)
@@ -99,7 +101,7 @@ class SelectorTest(unittest.TestCase):
             bytes_engine = next(e for e in report["engines"] if e["engine"] == "bytes")
             self.assertFalse(bytes_engine["compatible"], change)
             self.assertTrue(any(r.startswith(reason) for r in bytes_engine["rejected_because"]), (change, bytes_engine))
-            self.assertEqual(report["path"], "B or C")
+            self.assertEqual(report["path"], "B")
 
     def test_words_no_engine_uses_are_pointed_out(self):
         report = selector.select({**DESCRIPTION, "operation": "multi_substring_search", "properties": {"pure": True}},
@@ -184,9 +186,10 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(job.language, "cpp")
         _, report = self.search(job, 4)
         self.assertEqual((report["language"], report["engine"]), ("cpp", "bytes"))
-        real = job.engine.cpp_version
-        with mock.patch.object(job.engine, "cpp_version",
-                               lambda r, tag: tuple(x.replace("s.lines +=", "s.lines += 1 +") for x in real(r, tag))):
+        real = job.engine.native_version
+        with mock.patch.object(job.engine, "native_version",
+                               lambda r, tag, language: tuple(x.replace("s.lines +=", "s.lines += 1 +")
+                                                              for x in real(r, tag, language))):
             with self.assertRaisesRegex(RuntimeError, "wrong answer"):
                 self.search(job, 2, seed=2)
 
@@ -199,6 +202,38 @@ class JudgeTest(unittest.TestCase):
                                                                                 real(self, recipes))[1]):
             judge.search(job, self.top, self.sample, 1, 1, 0, lambda t: None, remembered=[recipe])
         self.assertEqual(seen[1][1:], [recipe])  # the batch after the ordinary ones, beside the anchor
+
+
+class PatternsNativeTest(unittest.TestCase):
+    """The patterns engine in C and C++: every recipe kind is compared with the plain search,
+    and a damaged version is caught."""
+
+    def test_c_and_cpp_versions(self):
+        with TemporaryDirectory() as temp:
+            top = Path(temp)
+            shutil.copy(ROOT / "examples/miniclam/demo.ndb", top)
+            job = json.loads((ROOT / "examples/miniclam/job.json").read_text())
+            sample = top / "sample.bin"
+            sample.write_bytes(b"BITLOOM-TEST-SIGNATURE-1 and \x00\xde\xad\xbe\xef\xca\xfe\xba\xbe filler text " * 9000)
+            for language in ("c", "cpp"):
+                (top / "job.json").write_text(json.dumps({**job, "language": language}))
+                loaded = load(top / "job.json", LEVELS)
+                self.assertEqual(loaded.engine.ordinary()[0]["loop"], "every")
+                recipes = loaded.engine.ordinary() + loaded.engine.starts(sample.read_bytes())
+                machine_dir = top / f"m{language}"
+                machine = judge.Machine(loaded, machine_dir, 0)
+                machine.build(recipes)
+                buffers = judge.hard_inputs(sample.read_bytes(), 1) + loaded.engine.awkward(sample.read_bytes(), random.Random(1))
+                machine.check(recipes, buffers, top / "tests")
+                kinds = {r["loop"] for r in recipes}
+                self.assertTrue({"every", "bits"} <= kinds, kinds)
+                real = loaded.engine.native_version
+                with mock.patch.object(loaded.engine, "native_version", lambda r, tag, lang: tuple(
+                        x.replace("report(context, offset,", "report(context, offset + 1,") for x in real(r, tag, lang))):
+                    with self.assertRaisesRegex(RuntimeError, "wrong answer"):
+                        broken = judge.Machine(loaded, top / f"b{language}", 0)
+                        broken.build(recipes[:1])
+                        broken.check(recipes[:1], buffers, top / "tests")
 
 
 class ContestTest(unittest.TestCase):

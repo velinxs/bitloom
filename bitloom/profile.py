@@ -42,6 +42,7 @@ class Profile:
     functions: list  # the project's functions as dicts, most own time first; see profile()
     tree: Called     # the same samples, arranged by who called whom
     seconds: float   # processor time of one run
+    orphaned: float = 0.0  # share of samples whose outermost project function is not main
 
 
 def tidy(name):
@@ -229,7 +230,11 @@ def profile(command, folder, stdin, root):
             add_places(inner)
 
     add_places(tree)
-    return Profile(sorted(found, key=lambda f: (-f["own"], -f["total"])), tree, seconds)
+    # Every call chain should start at main. One that starts elsewhere lost its callers,
+    # usually because part of the program was built without frame pointers.
+    mains = sum(inner.count for name, inner in tree.calls.items() if name == "main" or name.endswith("::main"))
+    orphaned = 1 - mains / max(1, sum(inner.count for inner in tree.calls.values()))
+    return Profile(sorted(found, key=lambda f: (-f["own"], -f["total"])), tree, seconds, orphaned)
 
 
 def table(result, least=0.01):
@@ -249,6 +254,9 @@ def table(result, least=0.01):
                 add(inner, depth + 1)
 
     add(result.tree, 0)
+    if result.orphaned > 0.05:
+        rows.append(f"Note: {result.orphaned:.0%} of the samples lost the functions that called them, so totals "
+                    "near the top are too low. Part of the program was probably built without frame pointers.")
     return "\n".join(rows)
 
 

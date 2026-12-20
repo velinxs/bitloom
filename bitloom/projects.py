@@ -107,12 +107,15 @@ class Native:
             # C projects can contain Rust parts. Cargo reads these settings, so the Rust functions
             # can be told apart too.
             environment.update(profiler.SETTINGS)
-            # Cargo ignores RUSTFLAGS when CARGO_ENCODED_RUSTFLAGS is set, so add to that one then.
-            if "CARGO_ENCODED_RUSTFLAGS" in environment:
-                flags = [f for f in environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") if f]
-                environment["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*flags, profiler.FRAMES])
-            else:
-                environment["RUSTFLAGS"] = f"{environment.get('RUSTFLAGS', '')} {profiler.FRAMES}".strip()
+            # The profiler follows frame pointers. Rust gets them through a stand-in for rustc
+            # that Cargo starts in front of every compile, adding the option at the end. Unlike
+            # RUSTFLAGS, which several other settings can replace, nothing overrides that.
+            wrapper = place.parent / "compilers-profiled" / "rustc-frames"
+            earlier = environment.get("RUSTC_WRAPPER", "")
+            wrapper.write_text("#!/bin/sh\n" + (f'exec {shlex.quote(earlier)} "$@" ' if earlier else 'exec "$@" ')
+                               + profiler.FRAMES + "\n")
+            wrapper.chmod(0o755)
+            environment["RUSTC_WRAPPER"] = str(wrapper)
         if purpose == "checked":
             environment["ASAN_OPTIONS"] = "detect_leaks=0"
         try:

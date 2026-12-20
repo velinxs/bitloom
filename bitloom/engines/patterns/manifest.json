@@ -2,7 +2,7 @@
   "name": "patterns",
   "version": "1.0.0",
   "description": "Finds every occurrence of many fixed byte patterns, with ?? for any byte, in a byte buffer or a stream.",
-  "languages": ["rust"],
+  "languages": ["rust", "c", "cpp"],
   "operations": ["pattern_matching", "substring_search", "signature_scanning"],
   "input_types": ["byte_buffer", "byte_stream"],
   "output_types": ["matches"],

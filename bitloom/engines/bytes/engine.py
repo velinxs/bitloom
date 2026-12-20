@@ -144,8 +144,8 @@ class Engine(Base):
     def module(self, recipe, notes):
         return rust.Writer(self).module(recipe, notes)
 
-    def cpp_version(self, recipe, tag):
-        return cpp.Writer(self).version(recipe, tag)
+    def native_version(self, recipe, tag, language):
+        return cpp.Writer(self, language).version(recipe, tag)
 
-    def cpp_module(self, recipe, notes, name="bitloom"):
-        return cpp.Writer(self).module(recipe, notes, name)
+    def native_module(self, recipe, notes, name, language):
+        return cpp.Writer(self, language).module(recipe, notes, name)

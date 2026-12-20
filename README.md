@@ -63,7 +63,7 @@ It won't help code that is slow because it waits for a website, a disk or a data
 
 - **The AI** (Claude Code or a similar assistant) reads your code and works out what it computes.
 - **The engines** each know one kind of problem, and write many versions of a function in Rust or C++. There is one for [finding patterns](bitloom/engines/patterns/ENGINE.md) and one for [counting and cleaning](bitloom/engines/bytes/ENGINE.md). Each says what it can do in a small `manifest.json`.
-- **The selector** compares the AI's description of the function with every manifest, and says which engines fit and why the others don't. When none fits, the AI either [makes a new engine from the template](bitloom/engines/_template/ENGINE.md) or rewrites the function directly. When several fit, they compete.
+- **The selector** compares the AI's description of the function with every manifest, and says which engines fit and why the others don't. When none fits, the AI [makes a new engine from the template](bitloom/engines/_template/ENGINE.md), with its ideas as strategies in it. It never rewrites the function by hand: `bitloom optimize` runs every engine job again itself and keeps a change only when the engine's choice, not other edits, made the program faster. When several engines fit, they compete.
 - **The judge** compares every version with your original on more than a thousand tricky inputs, then times them. The engine never grades its own work. If any version gives a wrong answer, the build stops, because that means the engine has a bug.
 
 The AI is only used while building. Your finished program is plain Rust or C++ with no AI inside.

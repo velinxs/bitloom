@@ -2,7 +2,7 @@
   "name": "_template",
   "version": "0.1.0",
   "description": "Template: counts the bytes of a buffer that belong to one set. Replace this with what the new engine does.",
-  "languages": ["rust", "cpp"],
+  "languages": ["rust", "c", "cpp"],
   "operations": ["byte_count"],
   "input_types": ["byte_buffer"],
   "output_types": ["count"],

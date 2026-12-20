@@ -20,7 +20,7 @@ from .engines import Engine, JobError
 
 BUILT_IN = Path(__file__).with_name("engines")
 LOCAL = Path("optimized/engines")  # where an agent puts engines it made for one project
-LANGUAGES = {"rust", "cpp"}
+LANGUAGES = {"rust", "c", "cpp"}
 
 # Each field of a manifest, the kind of value it holds, and for lists, the kind of item.
 FIELDS = {"name": str, "version": str, "description": str, "languages": list, "operations": list,
