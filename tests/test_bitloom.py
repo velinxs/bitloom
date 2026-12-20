@@ -271,6 +271,31 @@ class Jobs(Case):
         self.assertIs(chosen, judge.ORIGINAL)
         self.assertTrue(report["keep_original"])
 
+    def test_original_code_in_c_and_cpp(self):
+        bridge = """use super::common::Answer;
+extern "C" { fn words(text: *const u8, length: usize) -> u64; }
+pub fn original(input: &[u8], answer: &mut Answer) {
+    answer.words = unsafe { words(input.as_ptr(), input.len()) };
+}"""
+        code = """#include <stddef.h>
+#include <stdint.h>
+%s uint64_t words(const uint8_t *text, size_t length) {
+    uint64_t found = 0;
+    for (size_t i = 0; i < length; i++) found += text[i] != %s && (i == 0 || text[i - 1] == %s);
+    return found;
+}"""
+        for name, start in (("count.c", ""), ("count.cpp", 'extern "C"')):
+            for separator, right in (("32", True), ("33", False)):
+                path = self.write(SMALL, native=[name])
+                (path.parent / "original.rs").write_text(bridge)
+                (path.parent / name).write_text(code % (start, separator, separator))
+                with TemporaryDirectory() as work:
+                    if right:
+                        judge.check_job(load(path, LEVELS), Path(work), 0)
+                    else:
+                        with self.assertRaisesRegex(JobError, "do not describe the original"):
+                            judge.check_job(load(path, LEVELS), Path(work), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,7 +51,7 @@ Say you want to find the word "virus" in a big file.
 
 ## What can it speed up?
 
-Today, code written in **Rust** that reads through text or raw data:
+`bitloom optimize` works on whole programs written in **Rust, C or C++**. Bitloom's own engines help with code that reads through text or raw data:
 
 - **Finding things**, such as virus signatures, leaked passwords or keywords in logs
 - **Counting things**, such as lines, words or digits
@@ -82,7 +82,7 @@ cargo build --release
 
 It is a demo, not a real antivirus. It only looks for harmless test patterns.
 
-### Speed up a whole Rust project
+### Speed up a whole project
 
 ```sh
 python3 -m bitloom optimize path/to/project --run "mytool input.txt"
@@ -101,6 +101,23 @@ On the log tool above, it went from **6.38 seconds to 0.06 seconds** without any
 It uses your [Claude Code](https://claude.com/claude-code) account, and needs git, gcc, binutils and bubblewrap. `--agent codex` uses Codex instead, but that has not been tried on a real project yet. To only see where the time goes, without any AI, use `profile` in place of `optimize`.
 
 The output is only compared for the command you give, and files your program writes are not compared. Pick a command that uses most of the program, and have good tests.
+
+#### C and C++
+
+```sh
+python3 -m bitloom optimize path/to/project --run "build/mytool input.txt"
+```
+
+Start `--run` with the program's path, as your build makes it. CMake and Make projects are recognized. For others, or to choose the tests, say how:
+
+```sh
+python3 -m bitloom optimize path/to/project --run "./mytool input.txt" \
+  --build "./configure && make" --test "make check"
+```
+
+Your code stays in C or C++, and only slow functions change. There is one more check: C and C++ can give the right answer while reading memory they should not, so Bitloom also runs your command and tests with the compiler's memory checks on. If your project does not pass those to begin with, Bitloom says so and skips them.
+
+On a C++ version of the log tool, the program went from **11.1 seconds to 0.15 seconds** in 14 minutes. All four changes were ordinary C++, with no Bitloom engine. It has not yet been tried on a large C or C++ project.
 
 ### Use it on one function
 

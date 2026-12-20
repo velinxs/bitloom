@@ -1,7 +1,7 @@
-"""Find which of a Rust project's own functions its program spends its time in.
+"""Find which of a project's own functions its program spends its time in.
 
 sampler.c notes, about a thousand times per second, where the program is. This file turns
-those notes into function names and counts them. Time spent inside Rust's library or a
+those notes into function names and counts them. Time spent inside the language's library or a
 package is charged to the project function that called it, since that is the code that can
 be changed.
 """
@@ -25,6 +25,14 @@ def tidy(name):
     """Remove the parts of a function's name that the compiler added, and fold a closure
     into the function it was written in."""
     name = re.sub(r"::h[0-9a-f]{16}$", "", name)
+    if name.endswith((")", ") const")):  # C++ adds the kinds of the arguments: cut them off
+        depth, at = 0, name.rindex(")")
+        while at >= 0:
+            depth += {")": 1, "(": -1}.get(name[at], 0)
+            if depth == 0:
+                break
+            at -= 1
+        name = name[:at] if at > 0 else name
     name = re.sub(r"(::\{(\{closure\}\}|closure#\d+\}|closure\}))+", "", name)
     return re.sub(r"\[[0-9a-f]{8,16}\]", "", name)
 
@@ -148,6 +156,9 @@ def profile(command, folder, stdin, root):
     if count < 100:
         raise JobError(f"only {count} samples were collected. Give a command that keeps the processor busy for "
                        "longer. A program that mostly waits has nothing for Bitloom to speed up")
+    if not total:
+        raise JobError("none of the time could be matched to the project's own functions. Either it is all spent in "
+                       "libraries, or the build removes function names (look for -s or strip in it)")
     found = []
     for name in total:
         (source, line), _ = places[name].most_common(1)[0]

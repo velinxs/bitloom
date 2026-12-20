@@ -1,4 +1,4 @@
-"""Command line: check or build one job, or profile or optimize a whole Rust project."""
+"""Command line: check or build one job, or profile or optimize a whole project."""
 
 import argparse
 import grp
@@ -127,12 +127,15 @@ def main():
                                       "Only use a folder whose contents you trust")
     for action in ("profile", "optimize"):
         command = commands.add_parser(action)
-        command.add_argument("project", type=Path, help="the folder of a Rust project")
+        command.add_argument("project", type=Path, help="a Rust, C or C++ project inside a git checkout")
         command.add_argument("--run", required=True, metavar="COMMAND",
-                             help="typical use, starting with the program's name: \"mytool input.txt\". "
-                                  "It runs many times, from the project folder")
+                             help="typical use, starting with the program: \"mytool input.txt\". For "
+                                  "C and C++ give its path: \"build/mytool input.txt\". It runs many times, from the project folder")
         command.add_argument("--stdin", type=Path, help="a file to feed the program")
+        command.add_argument("--build", metavar="COMMAND", help="how to build a C or C++ project, from its folder. "
+                             "Worked out for CMake and Make when left out")
         if action == "optimize":
+            command.add_argument("--test", metavar="COMMAND", help="how to test a C or C++ project, after a build")
             command.add_argument("--agent", choices=("claude", "codex"), default="claude")
             command.add_argument("--model", help="passed on to the agent")
             command.add_argument("--rounds", type=int, default=3, help="how many changes to try, at most")
@@ -146,10 +149,10 @@ def main():
         if args.action in ("profile", "optimize"):
             with TemporaryDirectory(prefix="project-", dir=private) as temp:
                 if args.action == "profile":
-                    optimize.show_profile(args.project, args.run, args.stdin, Path(temp))
+                    optimize.show_profile(args.project, args.run, args.stdin, args.build, Path(temp))
                 else:
-                    optimize.optimize(args.project, args.run, args.stdin, args.agent, args.model,
-                                      args.rounds, Path(temp), log)
+                    optimize.optimize(args.project, args.run, args.stdin, args.build, args.test, args.agent,
+                                      args.model, args.rounds, Path(temp), log)
             return
         if args.action == "build" and args.cache is None:
             args.cache = private

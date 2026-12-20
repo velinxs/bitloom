@@ -1,6 +1,6 @@
 ---
 name: bitloom
-description: Use when a Rust function that works through bytes or text is too slow, or when writing a new one where speed matters, such as scanners, filters, parsers, counters, cleaners and checksums. Picks or builds an optimization engine for the problem, then keeps a faster version only if it matches the original and beats it on real data.
+description: Use when a Rust, C or C++ function that works through bytes or text is too slow, or when writing a new one where speed matters, such as scanners, filters, parsers, counters, cleaners and checksums. Picks or builds an optimization engine for the problem, then keeps a faster version only if it matches the original and beats it on real data.
 ---
 
 # Bitloom
@@ -12,8 +12,9 @@ the original if nothing beats it. Never edit the generated file, and never weake
 ## 1. Find out whether it matters
 
 Time the whole program on realistic input and find the share spent in the function. For a
-Rust program, `python3 -m bitloom profile PROJECT --run "PROGRAM ARGUMENTS"` lists every
-function's share. If it is
+Rust, C or C++ program, `python3 -m bitloom profile PROJECT --run "PROGRAM ARGUMENTS"`
+lists every function's share. For C and C++, PROGRAM is its path after the build, and
+`--build "COMMAND"` says how to build it if that is not plain Make or CMake. If it is
 20% of the time, making it infinitely fast saves 20%. Below about 10%, say so and stop.
 
 Start with the largest share. After each fix, time everything again: once the slowest part
@@ -107,6 +108,40 @@ one that covers a byte applies.
 - Use: `let mut state = State::default(); scan(&input, &mut output, &mut state);` with
   `output` the same length as `input`, and no `output` if there is no map. Read the totals
   from `state`. For a stream, call again with the same `state`.
+
+### C and C++
+
+Keep the project in its own language. Translating working code adds mistakes, not speed.
+
+First look for an ordinary fix, written in C or C++: a better algorithm, a hash map, less
+copying and allocating, data laid out so that it is read in order, a missing `-O2`, or a
+library the project already uses. Most slow functions need this and no engine.
+
+Use an engine when the function fits one and the patterns or rules are fixed when the program
+is built. Patterns loaded while running do not fit. The engine's output is Rust, so the
+project then needs `rustc` to build. Say so in your report, and weigh that cost: if plain C is
+nearly as fast, prefer it.
+1. Put the C function in `original.c` (or `.cpp`), copied unchanged, and name it in the job:
+   `"native": ["original.c"]`. In C++, put `extern "C"` before the function.
+2. `original.rs` only passes the input on:
+   ```rust
+   use super::common::Answer;
+   extern "C" { fn count_words(text: *const u8, length: usize) -> u64; }
+   pub fn original(input: &[u8], answer: &mut Answer) {
+       answer.words = unsafe { count_words(input.as_ptr(), input.len()) };
+   }
+   ```
+3. Beside the generated `fast.rs`, write a small `bridge.rs` with `mod fast;` and one
+   `#[no_mangle] pub unsafe extern "C" fn` with the C function's name and arguments. A null
+   pointer with length 0 is not a valid slice: return early. Give memory back the way C expects.
+4. Have the project's own build make a library from it and link it:
+   `rustc --edition 2021 -O -C panic=abort --crate-type=staticlib bridge.rs -o libfast.a`.
+
+Whichever way, keep the old function in a test and compare the two on many inputs: empty,
+short, every length up to 300, random, and real. Build that test with
+`-fsanitize=address,undefined` as well. Never read past the end of a buffer, even when the
+answer would not change. Functions with special instructions need
+`__attribute__((target("avx2")))`, a check with `__builtin_cpu_supports`, and a plain version.
 
 ### Your own engine
 

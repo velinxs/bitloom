@@ -7,6 +7,7 @@ its own versions is taken on trust.
 """
 
 from functools import partial
+import json
 import os
 from pathlib import Path
 import random
@@ -34,6 +35,25 @@ class Machine:
         (self.source / "common.rs").write_text(job.engine.common())
         if job.original is not None:
             (self.source / "original.rs").write_text(job.original)
+        if job.native:
+            self.build_native(job.native)
+
+    def build_native(self, files):
+        """Compile the C or C++ being replaced into one library and have Cargo link it in."""
+        objects = []
+        for i, file in enumerate(files):
+            objects.append(self.directory / f"native{i}.o")
+            compiler = "cc" if file.suffix == ".c" else "c++"
+            done = subprocess.run([compiler, "-O2", "-fPIC", "-c", file.resolve(), "-o", objects[-1]],
+                                  capture_output=True, text=True)
+            if done.returncode:
+                raise JobError(f"{file.name} did not compile:\n{done.stderr[-3000:]}")
+        subprocess.run(["ar", "rcs", self.directory / "libnative.a", *objects], check=True, capture_output=True)
+        words = [f"cargo:rustc-link-search=native={self.directory}", "cargo:rustc-link-lib=static=native"]
+        if any(file.suffix != ".c" for file in files):
+            words.append("cargo:rustc-link-lib=dylib=stdc++")
+        (self.directory / "build.rs").write_text(
+            "fn main() {\n" + "".join(f"    println!({json.dumps(w)});\n" for w in words) + "}\n")
 
     def build(self, recipes):
         """Compile these recipes into one program, without assuming this machine's CPU."""

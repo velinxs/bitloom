@@ -1,4 +1,4 @@
-"""Speed up a whole Rust project: find its slow functions, have an AI agent fix them, and
+"""Speed up a whole Rust, C or C++ project: find its slow functions, have an AI agent fix them, and
 keep a change only if the program still gives the same output, passes its tests and is faster.
 
 All work happens in a copy. The project's own files are never changed. Accepted changes
@@ -12,18 +12,20 @@ import os
 from pathlib import Path
 import shlex
 from statistics import median
+import shutil
 import subprocess
 import sys
 import time
 
 from . import profile as profiler
 from .engines import BUILT_IN, JobError
+from .projects import choose, git
 from .sandbox import wrapper
 
 PACKAGE = Path(__file__).resolve().parents[1]
 LEAST_SHARE = 0.10  # functions using less time than this are not worth the risk of a change
 FASTER = 0.98       # a change must cut the time to this share or less
-PROMPT = """Make this Rust program faster by following the Bitloom skill below.
+PROMPT = """Make this {language} program faster by following the Bitloom skill below.
 
 You are in a copy of the project, so you may edit it freely. Nobody can answer questions:
 decide for yourself and say what you assumed.
@@ -43,6 +45,7 @@ Rules:
 - Run Bitloom as `python3 -m bitloom`, from here. Put each job in `optimized/NAME/` and keep it there.
 - Output must stay identical, byte for byte, for every input and not only for this one.
 - Do not change existing tests. Add one that compares the new code with the old.
+{rules}
 - Do not commit. Do not touch files outside this folder.
 - If nothing is worth changing, change no files and say why.
 
@@ -58,70 +61,58 @@ and anything the user should check.
 @dataclass
 class Run:
     """The command that shows what the program does, as given by the user."""
-    program: str        # the name of the binary
+    program: str        # the name of the binary, or its path for C and C++
     words: list         # its arguments
     folder: Path        # where to run it: the user's project folder
     stdin: Path | None  # a file to feed it, if any
 
-    def command(self, target):
-        """The full command for the copy of the program built in `target`."""
-        return [str(target / "release" / self.program), *self.words]
-
-    def once(self, target):
-        """Run it. Returns (seconds, exit code, everything it printed as output)."""
+    def once(self, program, limit=None, settings=None):
+        """Run this copy of the program. Returns (seconds, exit code, everything it printed as output)."""
         with open(self.stdin or os.devnull, "rb") as given:
             start = time.perf_counter()
-            done = subprocess.run(self.command(target), cwd=self.folder, stdin=given,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            done = subprocess.run([str(program), *self.words], cwd=self.folder, stdin=given, timeout=limit,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env={**os.environ, **(settings or {})})
             return time.perf_counter() - start, done.returncode, done.stdout
 
 
-def git(folder, *words):
-    """Run git in a folder and return what it printed."""
-    done = subprocess.run(["git", "-C", str(folder), *words], capture_output=True, text=True)
-    if done.returncode:
-        raise JobError(f"git {words[0]} failed: {done.stderr.strip()}")
-    return done.stdout.strip()
-
-
-def cargo(project, target, *words, settings=None):
-    """Run cargo on a project, keeping build files in `target`. Returns its error text, or None."""
-    done = subprocess.run(["cargo", *words], cwd=project, capture_output=True, text=True,
-                          env={**os.environ, "CARGO_TARGET_DIR": str(target), **(settings or {})})
-    return (done.stdout[-1500:] + done.stderr[-2500:]) if done.returncode else None
-
-
-def compile_program(project, target, run, for_profile=False):
-    """Build the program the way a release is built. Stops with the compiler's message on failure."""
-    words = ["build", "--release", "--workspace", "--bin", run.program]
-    problem = cargo(project, target, *words, *(profiler.FLAGS if for_profile else []),
-                    settings=profiler.SETTINGS if for_profile else None)
-    if problem:
-        raise JobError(f"the project does not build:\n{problem}")
-
-
-def find_slow(project, target, run):
+def find_slow(project, source, place):
     """Build the program for measuring and return its functions, slowest first."""
-    compile_program(project, target, run, for_profile=True)
-    return profiler.profile(run.command(target), run.folder, run.stdin, project)
+    project.build(source, place, "profiled")
+    run = project.run
+    return profiler.profile([str(project.program(place)), *run.words], run.folder, run.stdin,
+                            project.code(source, place))
+
+
+def memory_problem(project, source, place, expected):
+    """Build a C or C++ program so that it stops at memory errors and undefined behaviour, then
+    run the command and the tests. Returns what went wrong, or None."""
+    try:
+        project.build(source, place, "checked")
+        done = project.run.once(project.program(place), 1200, {"ASAN_OPTIONS": "detect_leaks=0"})
+    except (JobError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    if done[1:] != expected:
+        return "the command stopped or printed something else"
+    return project.test(source, place, "checked")
 
 
 def compare(run, before, after, pairs=15, limit=60):
-    """Time two builds in turn, swapping which goes first, for `pairs` turns or `limit` seconds.
+    """Time two copies of the program in turn, swapping which goes first, for `pairs` turns or `limit` seconds.
 
     At least five turns are always taken. Returns (middle time before, middle time after,
     share of turns that the new one won).
     """
     old, new, start = [], [], time.perf_counter()
     while len(old) < pairs and (len(old) < 5 or time.perf_counter() - start < limit):
-        for target, times in ((before, old), (after, new))[::1 if len(old) % 2 else -1]:
-            times.append(run.once(target)[0])
+        for program, times in ((before, old), (after, new))[::1 if len(old) % 2 else -1]:
+            times.append(run.once(program)[0])
     return median(old), median(new), sum(n < o for o, n in zip(old, new)) / len(old)
 
 
-def agent_home(project, work):
-    """Make a folder for the agent's own downloads and Bitloom results, and fill it with the
-    packages that the project and the engines need.
+def agent_home(folder, work):
+    """Make a folder for the agent's own downloads and Bitloom results, and fill it with the Rust
+    packages that the project in `folder` and the engines need. Without Cargo it stays empty.
 
     Sharing the user's folders would let the agent leave changed packages or false results
     behind for later builds.
@@ -135,10 +126,13 @@ def agent_home(project, work):
         crates.update(import_module(f"bitloom.engines.{name}").Engine.crates)
     (needs / "Cargo.toml").write_text('[package]\nname = "needs"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n'
                                       "[dependencies]\n" + "".join(f'{n} = "{v}"\n' for n, v in crates.items()))
-    for folder in (project, needs):
-        problem = cargo(folder, home / "target", "fetch", settings={"CARGO_HOME": str(home / "cargo")})
-        if problem:
-            raise JobError(f"the needed packages could not be downloaded:\n{problem}")
+    for place in (folder, needs):
+        if not shutil.which("cargo") or not (place / "Cargo.toml").is_file():
+            continue
+        done = subprocess.run(["cargo", "fetch"], cwd=place, capture_output=True, text=True, env={
+            **os.environ, "CARGO_HOME": str(home / "cargo"), "CARGO_TARGET_DIR": str(home / "target")})
+        if done.returncode:
+            raise JobError(f"the needed packages could not be downloaded:\n{done.stderr[-2500:]}")
     return home
 
 
@@ -160,9 +154,10 @@ def ask_agent(agent, model, prompt, copy, run, home):
             raise JobError("the sandbox for the agent could not start. It needs the package bubblewrap")
         hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": shlex.join(wrapped)}]}
         allowed = [f"Read(/{p}/**)" if p.is_dir() else f"Read(/{p})" for p in (*readable, PACKAGE)]
-        # Only these tools, and none of the user's connected services.
+        # Only these tools, and none of the user's connected services. Settings inside the copy are
+        # not loaded: they could start programs outside the sandbox.
         command = ["claude", "-p", *chosen, "--settings", json.dumps({"hooks": {"PreToolUse": [hook]}}),
-                   "--tools", "Bash,Read,Edit,Write,Glob,Grep", "--strict-mcp-config",
+                   "--tools", "Bash,Read,Edit,Write,Glob,Grep", "--strict-mcp-config", "--setting-sources", "user",
                    "--permission-mode", "acceptEdits", "--allowedTools", *allowed]
     else:
         command = ["codex", "exec", *chosen, "--sandbox", "workspace-write", "--add-dir", str(home), "-"]
@@ -182,39 +177,53 @@ def ask_agent(agent, model, prompt, copy, run, home):
     return done.stdout.strip()
 
 
-def judge_change(project, work, run, expected, base):
-    """Decide whether the agent's change may stay. Returns (None, times) or (the reason not, None)."""
-    old_tests = [name for name in git(project, "diff", "--name-only", "--no-renames", "--diff-filter=MD",
-                                      base).splitlines() if "tests" in Path(name).parts]
+def tampered(copy, settings):
+    """Whether the agent touched git itself: changed the copy's git settings, or made another
+    repository inside it. Either could hide changes, or run a program outside the sandbox."""
+    if (copy / ".git/config").read_bytes() != settings:
+        return True
+    return any(".git" in folders + files for place, folders, files in os.walk(copy)
+               if Path(place) != copy and ".git" not in Path(place).relative_to(copy).parts)
+
+
+def judge_change(project, copy, before, after, expected, base, check_memory):
+    """Decide whether the agent's change may stay. `before` and `after` are build folders.
+    Returns (None, times) or (the reason not, None)."""
+    run = project.run
+    old_tests = [name for name in git(copy, "diff", "--name-only", "--no-renames", "--diff-filter=MD",
+                                      base).splitlines() if {"test", "tests"} & set(Path(name).parts)]
     if old_tests:
         return f"it changed existing tests: {', '.join(old_tests)}", None
     try:
-        compile_program(project, work / "after", run)
+        project.build(copy, after)
     except JobError as exc:
         return str(exc), None
-    if run.once(work / "after")[1:] != expected:
+    if run.once(project.program(after))[1:] != expected:
         return "the program's output changed", None
-    problem = cargo(project, work / "tests", "test", "--workspace")
+    problem = project.test(copy, after)
     if problem:
         return f"the tests fail:\n{problem}", None
-    before, after, won = compare(run, work / "before", work / "after")
+    if check_memory:
+        problem = memory_problem(project, copy, after.parent / "checked", expected)
+        if problem:
+            return f"it fails with checks for memory errors switched on:\n{problem}", None
+    before, after, won = compare(run, project.program(before), project.program(after))
     if after > before * FASTER or won < 0.75:
         return f"it is not clearly faster: {before * 1000:.0f} ms before, {after * 1000:.0f} ms after", None
     return None, (before, after)
 
 
-def prepare(folder, command, stdin):
-    """Check the project and the command. Returns (top folder of the git project, Run)."""
+def prepare(folder, command, stdin, build=None, test=None):
+    """Check the project and the command. Returns (top folder of the git checkout, project)."""
     folder = Path(folder).resolve()
-    if not (folder / "Cargo.toml").is_file():
-        raise JobError(f"{folder} has no Cargo.toml. Only Rust projects are supported so far")
     words = shlex.split(command)
-    if not words or "/" in words[0]:
-        raise JobError('start --run with the name of the program, as in --run "mytool input.txt"')
+    if not words or words[0].startswith("/"):
+        raise JobError("--run must start with the program as the project builds it, not one installed elsewhere")
     if stdin and not stdin.is_file():
         raise JobError(f"{stdin} is not a file")
-    return Path(git(folder, "rev-parse", "--show-toplevel")), Run(words[0], words[1:], folder,
-                                                                  stdin.resolve() if stdin else None)
+    top = Path(git(folder, "rev-parse", "--show-toplevel"))
+    run = Run(words[0], words[1:], folder, stdin.resolve() if stdin else None)
+    return top, choose(run, folder.relative_to(top), folder, build, test)
 
 
 def make_copy(top, work):
@@ -231,37 +240,48 @@ def make_copy(top, work):
     return copy
 
 
-def show_profile(folder, command, stdin, work):
+def show_profile(folder, command, stdin, build, work):
     """Print where a project's program spends its time, changing nothing."""
-    top, run = prepare(folder, command, stdin)
+    top, project = prepare(folder, command, stdin, build)
     # Built from the project as it is now, with the build files kept elsewhere.
-    print(profiler.table(find_slow(run.folder, work / "profiled", run)))
+    print(profiler.table(find_slow(project, top, work / "profiled")))
 
 
-def optimize(folder, command, stdin, agent, model, rounds, work, log):
+def optimize(folder, command, stdin, build, test, agent, model, rounds, work, log):
     """The whole process. Prints a report and leaves accepted changes on a new branch."""
-    top, run = prepare(folder, command, stdin)
-    copy = make_copy(top, work)
-    project = copy / run.folder.relative_to(top)
+    top, project = prepare(folder, command, stdin, build, test)
+    run, copy = project.run, make_copy(top, work)
     log("Building the project and running its tests as they are")
-    compile_program(project, work / "before", run)
-    _, *expected = run.once(work / "before")
-    if run.once(work / "before")[1:] != tuple(expected):
+    first = before = work / "version0"
+    project.build(copy, first)
+    _, *expected = run.once(project.program(first))
+    expected = tuple(expected)
+    if run.once(project.program(first))[1:] != expected:
         raise JobError("the program prints something different each time, so changes could not be checked. "
                        "Choose a command whose output is always the same")
-    problem = cargo(project, work / "tests", "test", "--workspace")
+    problem = project.test(copy, first)
     if problem:
         raise JobError(f"the tests fail before any change was made:\n{problem}")
-    os.rename(work / "before", work / "first")  # kept for the comparison at the end
-    (work / "before").symlink_to(work / "first")
+    check_memory = False
+    if project.can_check:
+        # Keep files that a build makes out of the changes, should the agent build in the copy.
+        with (copy / ".git/info/exclude").open("a") as ignored:
+            ignored.writelines(f"/{name}\n" for name in project.leftovers(first))
+        problem = memory_problem(project, copy, work / "checked", expected)
+        check_memory = problem is None
+        if problem:
+            log("Changes will not be checked for memory errors, because the project as it is does not "
+                f"pass that check:\n{problem[-800:]}")
+        if not project.test_command:
+            log("No --test command was given, so changes are judged by the program's output alone")
 
-    home = agent_home(project, work)
+    home, settings = agent_home(copy / project.inside, work), (copy / ".git/config").read_bytes()
     taken = git(top, "branch", "--list", "--format=%(refname:short)", "bitloom/*").splitlines()
     branch = next(b for b in (f"bitloom/optimize-{n}" for n in range(1, 10000)) if b not in taken)
     skill, notes, accepted = (PACKAGE / "skills/bitloom/SKILL.md").read_text(), "", []
     stopped = f"all {rounds} rounds were used"
     for number in range(1, rounds + 1):
-        functions = find_slow(project, work / "profiled", run)
+        functions = find_slow(project, copy, work / "profiled")
         log(f"Round {number}. Where the time goes:\n{profiler.table(functions)}")
         if not functions or functions[0]["own"] < LEAST_SHARE:
             stopped = f"no function uses {LEAST_SHARE:.0%} of the time"
@@ -269,36 +289,39 @@ def optimize(folder, command, stdin, agent, model, rounds, work, log):
         base = git(copy, "rev-parse", "HEAD")
         log(f"{agent} is working on it. This can take many minutes")
         said = ask_agent(agent, model, PROMPT.format(
-            command=command, folder=run.folder, table=profiler.table(functions), notes=notes, skill=skill,
+            language=project.language, rules=project.rules(), command=command, folder=run.folder,
+            table=profiler.table(functions), notes=notes, skill=skill,
             stdin=f", with {run.stdin} as its input" if run.stdin else ""), copy, run, home)
         log(said)
+        if tampered(copy, settings):
+            stopped = "the agent changed git's own files, so its work was thrown away"
+            break
         git(copy, "reset", "--quiet", "--soft", base)  # in case the agent committed anyway
         git(copy, "add", "--all")
         if not git(copy, "diff", "--cached", "--name-only"):
             stopped = "the agent found nothing worth changing"
             break
         log("Checking the change: output, tests, then speed")
-        reason, times = judge_change(project, work, run, tuple(expected), base)
+        reason, times = judge_change(project, copy, before, work / f"version{number}", expected, base, check_memory)
         if reason:
             stopped = f"the last change was thrown away because {reason}"
             break
         result = f"{times[0] * 1000:.1f} ms before, {times[1] * 1000:.1f} ms after"
         git(copy, "commit", "--quiet", "--no-verify", "-m",
-            f"Speed up {run.program}: {times[0] / times[1]:.1f}x faster\n\n{result}, for: {command}\n\n{said}")
+            f"Speed up {Path(run.program).name}: {times[0] / times[1]:.1f}x faster\n\n{result}, for: {command}\n\n{said}")
         git(top, "fetch", "--quiet", "--no-tags", str(copy), f"+HEAD:refs/heads/{branch}")
         accepted.append(result)
         log(f"Kept: {result}")
         notes = f"\n{len(accepted)} earlier change(s) were kept. `git log` describes them.\n"
-        # The version just accepted becomes the one the next change has to beat.
-        (work / "before").unlink()
-        os.rename(work / "after", work / f"kept{number}")
-        (work / "before").symlink_to(work / f"kept{number}")
+        before = work / f"version{number}"  # what the next change has to beat
 
     print(f"Stopped because {stopped}.")
     if not accepted:
         print("Nothing was changed.")
         return
-    before, after, _ = compare(run, work / "first", work / "before")
+    tested = "the tests pass" if getattr(project, "test_command", True) else "there were no tests to run"
+    memory = " No memory errors were found." if check_memory else ""
+    before, after, _ = compare(run, project.program(first), project.program(before))
     print(f"{command}\n  before: {before * 1000:.1f} ms\n  after:  {after * 1000:.1f} ms "
-          f"({before / after:.1f}x faster)\n  Output is identical for this command, and the tests pass.\n"
+          f"({before / after:.1f}x faster)\n  Output is identical for this command, and {tested}.{memory}\n"
           f"The changes are on the branch {branch}. Review them before merging:\n  git diff HEAD...{branch}")

@@ -7,6 +7,7 @@ python -m unittest discover -s tests
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -61,7 +62,7 @@ class OptimizeTest(unittest.TestCase):
             change(copy)
             return "Changed the sum."
         with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
-            optimize.optimize(self.project, "adder", None, "claude", None, 1, self.work, lambda text: None)
+            optimize.optimize(self.project, "adder", None, None, None, "claude", None, 1, self.work, lambda text: None)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
         self.assertEqual((self.project / "src/main.rs").read_text(), SLOW)
@@ -100,17 +101,30 @@ class OptimizeTest(unittest.TestCase):
         self.assertIn("changed existing tests", self.run_with(change))
         self.assertEqual(self.branches(), "")
 
+    def test_changed_git_settings_are_thrown_away(self):
+        def settings(copy):
+            (copy / "src/main.rs").write_text(QUICK)
+            optimize.git(copy, "config", "diff.external", "false")
+        def nested(copy):
+            (copy / "src/main.rs").write_text(QUICK)
+            optimize.git(copy, "init", "-q", "src")
+        for change in (settings, nested):
+            self.assertIn("changed git's own files", self.run_with(change))
+            self.assertEqual(self.branches(), "")
+            shutil.rmtree(self.work)
+            self.work.mkdir()
+
     def test_no_change_stops(self):
         self.assertIn("nothing worth changing", self.run_with(lambda copy: None))
 
     def test_uncommitted_changes_are_refused(self):
         (self.project / "src/main.rs").write_text(QUICK)
         with self.assertRaisesRegex(JobError, "uncommitted"):
-            optimize.optimize(self.project, "adder", None, "claude", None, 1, self.work, print)
+            optimize.optimize(self.project, "adder", None, None, None, "claude", None, 1, self.work, print)
 
     def test_profile_finds_the_slow_function(self):
-        _, run = optimize.prepare(self.project, "adder", None)
-        slowest = optimize.find_slow(self.project, self.work / "profiled", run)[0]
+        top, project = optimize.prepare(self.project, "adder", None)
+        slowest = optimize.find_slow(project, top, self.work / "profiled")[0]
         # The compiler does not always record the part before the last "::".
         self.assertEqual((slowest["name"].split("::")[-1], slowest["file"]), ("total", "src/main.rs"))
         self.assertGreater(slowest["own"], 0.9)
@@ -144,8 +158,85 @@ class OptimizeTest(unittest.TestCase):
         self.assertEqual((own, total), ({"app::load": 5, "other": 1}, {"app::load": 7, "other": 1}))
 
     def test_names_are_tidied(self):
-        for given in ("a::b::{{closure}}::h0123456789abcdef", "a[0123456789abcdef]::b::{closure#0}", "a::b"):
+        for given in ("a::b(int, char const*)", "a::b(std::function<int (int)>) const", "a::b::{{closure}}::h0123456789abcdef", "a[0123456789abcdef]::b::{closure#0}", "a::b"):
             self.assertEqual(profile.tidy(given), "a::b")
+
+
+# The same kind of program in C++: adds up numbers in a slow way. `limit` guards the table.
+SLOW_CPP = """#include <cstdio>
+#include <cstdlib>
+namespace sums {
+static int table[16];
+__attribute__((noinline)) unsigned long total(int rounds) {
+    unsigned long sum = 0;
+    for (int r = 0; r < rounds; r++)
+        for (int i = 0; i < 16; i++) { volatile int slow = table[i]; sum += slow; sum ^= r; sum ^= r; }
+    return sum;
+}
+}
+int main(int count, char **words) {
+    for (int i = 0; i < 16; i++) sums::table[i] = i;
+    std::printf("%lu\\n", sums::total(count > 1 ? std::atoi(words[1]) : 20000000));
+}
+"""
+LOOP = """    for (int r = 0; r < rounds; r++)
+        for (int i = 0; i < 16; i++) { volatile int slow = table[i]; sum += slow; sum ^= r; sum ^= r; }
+"""
+QUICK_CPP = SLOW_CPP.replace(LOOP, "    for (int i = 0; i < 16; i++) sum += table[i];\n    sum *= rounds;\n")
+# Right answer, but reads one place past the end of the table.
+OVERRUN_CPP = QUICK_CPP.replace("    sum *= rounds;", "    volatile int extra = table[(int)sum - 104];\n    sum *= rounds;")
+MAKEFILE = """adder: adder.cpp
+\t$(CXX) -O2 -o adder adder.cpp
+test: adder
+\ttest "$$(./adder 2)" = 240
+"""
+
+
+class NativeTest(unittest.TestCase):
+    """The same checks for a C++ project built with Make, whose build files are not ignored by git."""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project, self.work = Path(temp.name) / "project", Path(temp.name) / "work"
+        self.work.mkdir()
+        self.project.mkdir()
+        (self.project / "adder.cpp").write_text(SLOW_CPP)
+        (self.project / "Makefile").write_text(MAKEFILE)
+        for words in (("init", "-q", "-b", "main"), ("config", "user.name", "Test"),
+                      ("config", "user.email", "test@example.com"), ("add", "."), ("commit", "-qm", "start")):
+            optimize.git(self.project, *words)
+
+    def run_with(self, text):
+        """Run one round in which the stand-in agent writes this text and leaves a build behind."""
+        def agent(name, model, prompt, copy, run, home):
+            (copy / "adder.cpp").write_text(text)
+            subprocess.run(["make", "-s"], cwd=copy, check=True, capture_output=True)
+            return "Changed the sum."
+        with mock.patch.object(optimize, "ask_agent", agent), mock.patch("builtins.print") as printed:
+            optimize.optimize(self.project, "./adder", None, None, "make test", "claude", None, 1, self.work,
+                              lambda text: None)
+        self.assertEqual(optimize.git(self.project, "status", "--porcelain"), "")
+        return "\n".join(str(call.args[0]) for call in printed.call_args_list)
+
+    def test_faster_change_arrives_without_build_files(self):
+        self.assertIn("No memory errors were found", self.run_with(QUICK_CPP))
+        self.assertEqual(optimize.git(self.project, "diff", "--name-only", "main", "bitloom/optimize-1"), "adder.cpp")
+
+    def test_bad_changes_are_thrown_away(self):
+        for text, reason in ((QUICK_CPP.replace("sum *= rounds", "sum *= 3"), "output changed"),
+                             (QUICK_CPP.replace("sum *= rounds", "if (rounds > 9) sum *= rounds"), "tests fail"),
+                             (OVERRUN_CPP, "memory errors")):
+            self.assertIn(reason, self.run_with(text))
+            self.assertEqual(optimize.git(self.project, "branch", "--list", "bitloom/*"), "")
+            shutil.rmtree(self.work)
+            self.work.mkdir()
+
+    def test_profile_finds_the_slow_function(self):
+        top, project = optimize.prepare(self.project, "./adder", None)
+        slowest = optimize.find_slow(project, top, self.work / "profiled")[0]
+        self.assertEqual((slowest["name"].split("::")[-1], slowest["file"]), ("total", "adder.cpp"))
+        self.assertGreater(slowest["own"], 0.9)
 
 
 if __name__ == "__main__":

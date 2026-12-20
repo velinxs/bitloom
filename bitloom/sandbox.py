@@ -26,7 +26,7 @@ def wrapper(copy, home, readable, package):
     .git folder is read-only as well, since its settings could make git run something later,
     outside the sandbox. The network stays on, so that Rust packages can be downloaded.
     """
-    cargo = Path(shutil.which("cargo")).parent
+    cargo = Path(shutil.which("cargo") or "/usr/bin/cargo").parent  # C projects may not have it
     rustup = os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup"
     words = ["bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc",
              "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
