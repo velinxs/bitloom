@@ -8,7 +8,8 @@ This section replaces the plan below where they differ. The rest is kept as a re
 - **Gates were a small part of that job.** Packing and expanding took over 80% of the time, so a 21% gain on gates gave about 3% overall. Measure the whole job first.
 - **The workflow is built**, and replaces product tasks 1 to 3 below. An LLM following `skills/bitloom/SKILL.md` chooses an engine, `bitloom/engines/` holds the engines, and `bitloom/judge.py` checks and times every version the same way.
 - **Goal:** point it at a repository and get back a branch with its slow functions replaced.
-- **Open:** finding the slow functions automatically, engines for logic, numbers and memory layout, proofs of correctness (Rattle is a candidate), and CPUs other than x86-64.
+- **`bitloom optimize` does that for Rust projects** (`bitloom/optimize.py`): profile, let an agent change a copy, check output, tests and speed, repeat.
+- **Open:** other languages (Python next), engines for logic, numbers and memory layout, proofs of correctness (Rattle is a candidate), and CPUs other than x86-64.
 
 > **For agentic workers:** Use Superpowers executing-plans or subagent-driven-development for the product tasks after design review. The separate research experiment can run first.
 

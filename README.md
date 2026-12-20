@@ -82,7 +82,27 @@ cargo build --release
 
 It is a demo, not a real antivirus. It only looks for harmless test patterns.
 
-### Use it on your own code
+### Speed up a whole Rust project
+
+```sh
+python3 -m bitloom optimize path/to/project --run "mytool input.txt"
+```
+
+`--run` is a typical use of your program, starting with its name. Bitloom then:
+
+1. **Copies** your project. Your own files are never edited.
+2. **Finds** the functions where the time goes.
+3. **Asks an AI** to speed up the slowest one, with Bitloom or with an ordinary fix.
+4. **Checks** the change. The output must be identical, the tests must pass, and the whole program must be faster. Otherwise the change is thrown away.
+5. **Repeats**, then leaves the accepted changes on a new git branch for you to review.
+
+On the log tool above, it went from **6.38 seconds to 0.06 seconds** without any help. That took 16 minutes and four changes (`--rounds 4`; the normal limit is 3). Two used Bitloom, one a hash map and one a well-known package. That tool was written to be slow, so expect less from code that is already good.
+
+It uses your [Claude Code](https://claude.com/claude-code) account, and needs git, gcc, binutils and bubblewrap. `--agent codex` uses Codex instead, but that has not been tried on a real project yet. To only see where the time goes, without any AI, use `profile` in place of `optimize`.
+
+The output is only compared for the command you give, and files your program writes are not compared. Pick a command that uses most of the program, and have good tests.
+
+### Use it on one function
 
 With [Claude Code](https://claude.com/claude-code), start it in your project with Bitloom loaded:
 
@@ -94,7 +114,7 @@ Then say something like "make `count_words` faster." Claude follows [these instr
 
 ## Stay safe
 
-- **Only use it on code you trust.** Bitloom runs the code it is given, and nothing walls that code off from your computer. Read [SECURITY.md](SECURITY.md).
+- **Only use it on code you trust.** Bitloom runs the code it is given, and only the AI's own commands are walled off from the rest of your computer. Read [SECURITY.md](SECURITY.md).
 - **Tested does not mean proven.** Every version is checked on many inputs, but a rare mistake could slip through. Keep your own tests.
 
 This is an early research project.

@@ -11,7 +11,9 @@ the original if nothing beats it. Never edit the generated file, and never weake
 
 ## 1. Find out whether it matters
 
-Time the whole program on realistic input and find the share spent in the function. If it is
+Time the whole program on realistic input and find the share spent in the function. For a
+Rust program, `python3 -m bitloom profile PROJECT --run "PROGRAM ARGUMENTS"` lists every
+function's share. If it is
 20% of the time, making it infinitely fast saves 20%. Below about 10%, say so and stop.
 
 Start with the largest share. After each fix, time everything again: once the slowest part
@@ -114,7 +116,9 @@ the ordinary good ways of writing the function in `ordinary()`, so that yours ha
 them. A custom engine must have `original`. If the judge reports a wrong answer, the engine
 is wrong.
 
-## 4. Run it, from the plugin's root folder
+## 4. Run it
+
+Run from the plugin's root folder, or from anywhere if `PYTHONPATH` already holds it.
 
 ```sh
 python3 -m bitloom check path/to/job.json

@@ -1,4 +1,4 @@
-"""Command line: check a job, or build the fastest verified version of it."""
+"""Command line: check or build one job, or profile or optimize a whole Rust project."""
 
 import argparse
 import grp
@@ -12,7 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from . import judge
+from . import judge, optimize
 from .engines import JobError
 from .job import load
 
@@ -125,9 +125,32 @@ def main():
             command.add_argument("--cache", type=Path,
                                  help="where results are kept, normally ~/.cache/bitloom. "
                                       "Only use a folder whose contents you trust")
+    for action in ("profile", "optimize"):
+        command = commands.add_parser(action)
+        command.add_argument("project", type=Path, help="the folder of a Rust project")
+        command.add_argument("--run", required=True, metavar="COMMAND",
+                             help="typical use, starting with the program's name: \"mytool input.txt\". "
+                                  "It runs many times, from the project folder")
+        command.add_argument("--stdin", type=Path, help="a file to feed the program")
+        if action == "optimize":
+            command.add_argument("--agent", choices=("claude", "codex"), default="claude")
+            command.add_argument("--model", help="passed on to the agent")
+            command.add_argument("--rounds", type=int, default=3, help="how many changes to try, at most")
     args = parser.parse_args()
+
+    def log(text):
+        print(text, file=sys.stderr, flush=True)
+
     try:
         private = private_folder()
+        if args.action in ("profile", "optimize"):
+            with TemporaryDirectory(prefix="project-", dir=private) as temp:
+                if args.action == "profile":
+                    optimize.show_profile(args.project, args.run, args.stdin, Path(temp))
+                else:
+                    optimize.optimize(args.project, args.run, args.stdin, args.agent, args.model,
+                                      args.rounds, Path(temp), log)
+            return
         if args.action == "build" and args.cache is None:
             args.cache = private
         levels = cpu_levels()
@@ -139,8 +162,7 @@ def main():
                 against = "the original code" if job.original is not None else "the plain version"
                 print(f"The settings, {len(job.examples)} examples and {against} agree")
             else:
-                build(job, args, Path(temp), levels, cpu,
-                      lambda text: print(text, file=sys.stderr, flush=True))
+                build(job, args, Path(temp), levels, cpu, log)
     except (JobError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"bitloom: {exc}\n")
 
